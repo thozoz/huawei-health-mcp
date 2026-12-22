@@ -26,14 +26,15 @@ type helper struct {
 }
 
 func (p *Phone) startHelper(ctx context.Context) (*helper, error) {
+	// umask: this file is run, and the dump holds the screen, so other apps get neither.
 	// rm: a copy written while adb ran as root cannot be overwritten later.
 	// base64: adb on Windows reads stdin as text and stops at a 0x1A byte.
-	if _, err := p.adb(ctx, []byte(base64.StdEncoding.EncodeToString(helperDex)), "shell", "rm -f "+helperPath+"; base64 -d > "+helperPath); err != nil {
+	if _, err := p.adb(ctx, []byte(base64.StdEncoding.EncodeToString(helperDex)), "shell", "umask 077; rm -f "+helperPath+"; base64 -d > "+helperPath); err != nil {
 		return nil, err
 	}
 	// Not tied to ctx: it outlives this call.
 	cmd := exec.Command("adb", "-s", p.serial, "shell",
-		"CLASSPATH="+helperPath+":/system/framework/uiautomator.jar exec app_process /system/bin Helper")
+		"umask 077; CLASSPATH="+helperPath+":/system/framework/uiautomator.jar exec app_process /system/bin Helper")
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err
