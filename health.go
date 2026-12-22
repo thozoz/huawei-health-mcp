@@ -667,7 +667,7 @@ type WorkoutDetail struct {
 	AvgHR          *float64            `json:"avg_hr_bpm"`
 	MaxHR          *float64            `json:"max_hr_bpm"`
 	ZonesMin       map[string]*float64 `json:"hr_zones_min,omitzero" jsonschema:"null for a zone shown as less than 1 minute"`
-	RecoveryDrop   *float64            `json:"hr_recovery_drop_bpm"`
+	RecoveryDrop   *float64            `json:"hr_recovery_drop_bpm" jsonschema:"the app's own figure, not start minus end"`
 	RecoveryStart  *float64            `json:"hr_recovery_start_bpm"`
 	RecoveryEnd    *float64            `json:"hr_recovery_end_bpm"`
 	AvgPaceS       *float64            `json:"avg_pace_s_per_km"`
