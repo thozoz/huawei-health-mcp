@@ -117,7 +117,7 @@ func parseDay(ns []Node) (Day, error) {
 	}
 	// While loading, the page shows the total and the list of different moments.
 	if diff := d.Total - sum; diff < -len(d.Items) || diff > len(d.Items) {
-		return d, fmt.Errorf("total %d does not match the listed %d kcal", d.Total, sum)
+		return d, fmt.Errorf(`total "%d" does not match the listed "%d" kcal`, d.Total, sum)
 	}
 	return d, nil
 }
@@ -218,7 +218,7 @@ func (p *Phone) dayAfter(ctx context.Context, date string, ok func(Day) bool) (D
 		if err != nil || ok(d) {
 			return d, err == nil, err
 		}
-		p.log.Warn("the day does not show the change yet", "date", date, "items", d.Items)
+		p.log.Warn("the day does not show the change yet")
 		if time.Now().After(deadline) || ctx.Err() != nil {
 			return d, false, nil
 		}
@@ -278,87 +278,11 @@ func (p *Phone) openRecords(ctx context.Context) error {
 	if err == nil && has(ns, "Calorie records") {
 		return nil
 	}
-	if err := p.OpenApp(ctx, huaweiHealth); err != nil {
+	if at, err := p.openHome(ctx); err != nil || at {
 		return err
 	}
-	isHome := func(ns []Node) bool {
-		return slices.ContainsFunc(ns, func(n Node) bool { return n.Text == "Exercise" && n.ID == "content" })
-	}
-	start := time.Now()
-	waited, hung, restarted := false, false, false
-	nextBack := start.Add(10 * time.Second) // a cold start needs time to finish
-	for {
-		sleep(ctx, 300*time.Millisecond)
-		if ns, err = p.Dump(ctx); err == nil {
-			if has(ns, "Calorie records") {
-				return nil
-			}
-			if isHome(ns) {
-				break
-			}
-			// "isn't responding" shows up when the phone has just booted.
-			if i := slices.IndexFunc(ns, func(n Node) bool { return n.ID == "aerr_wait" }); i >= 0 {
-				hung = waited
-				waited = true
-				if err := p.Tap(ctx, ns[i].X(), ns[i].Y()); err != nil {
-					return err
-				}
-				nextBack = time.Now().Add(10 * time.Second)
-			}
-		}
-		// Hung, or stuck on a page that back does not leave: start the app again.
-		// Nothing is unsaved at this point.
-		if !restarted && (hung || time.Since(start) > 25*time.Second) {
-			p.log.Warn("starting Huawei Health again", "hung", hung)
-			if _, err := p.sh(ctx, "am force-stop "+huaweiHealth); err != nil {
-				return err
-			}
-			if err := p.OpenApp(ctx, huaweiHealth); err != nil {
-				return err
-			}
-			restarted = true
-			start = time.Now()
-			nextBack = start.Add(10 * time.Second)
-			continue
-		}
-		if time.Since(start) > 45*time.Second || ctx.Err() != nil {
-			return errors.New("could not reach the Huawei Health home screen")
-		}
-		if time.Now().After(nextBack) {
-			if err := p.Key(ctx, "back"); err != nil {
-				return err
-			}
-			nextBack = time.Now().Add(2500 * time.Millisecond)
-		}
-	}
-	for _, n := range ns {
-		if n.ID == "content" && n.Text == "Today" {
-			if err := p.Tap(ctx, n.X(), n.Y()); err != nil {
-				return err
-			}
-			break
-		}
-	}
-	for try := 0; ; try++ {
-		sleep(ctx, 500*time.Millisecond)
-		if ns, err = p.Dump(ctx); err != nil {
-			return err
-		}
-		i := slices.IndexFunc(ns, func(n Node) bool {
-			return n.ID == "function_set_items_title" && n.Text == "Weight" && n.Top > 220 && n.Bottom < 1350
-		})
-		if i >= 0 {
-			if err := p.Tap(ctx, ns[i].X(), ns[i].Y()); err != nil {
-				return err
-			}
-			break
-		}
-		if try == 6 {
-			return errors.New("no Weight card on the Today page")
-		}
-		if err := p.Swipe(ctx, 360, 1200, 360, 700, 400); err != nil {
-			return err
-		}
+	if err := p.tapCard(ctx, "Weight"); err != nil {
+		return err
 	}
 	ns, err = p.waitFor(ctx, "the Weight page", 15*time.Second, func(ns []Node) bool { return has(ns, "Diet log") && has(ns, "Weight") })
 	if err != nil {
@@ -369,6 +293,101 @@ func (p *Phone) openRecords(ctx context.Context) error {
 	}
 	_, err = p.waitText(ctx, "Calorie records")
 	return err
+}
+
+// openHome opens the Today tab. atRecords is true when the app came up on the
+// Calorie records page instead.
+func (p *Phone) openHome(ctx context.Context) (atRecords bool, err error) {
+	if err := p.OpenApp(ctx, huaweiHealth); err != nil {
+		return false, err
+	}
+	var ns []Node
+	isHome := func(ns []Node) bool {
+		return slices.ContainsFunc(ns, func(n Node) bool { return n.Text == "Exercise" && n.ID == "content" })
+	}
+	start := time.Now()
+	waited, hung, restarted := false, false, false
+	nextBack := start.Add(10 * time.Second) // a cold start needs time to finish
+	for {
+		sleep(ctx, 300*time.Millisecond)
+		if ns, err = p.Dump(ctx); err == nil {
+			if has(ns, "Calorie records") {
+				return true, nil
+			}
+			if isHome(ns) {
+				break
+			}
+			// "isn't responding" shows up when the phone has just booted.
+			if i := slices.IndexFunc(ns, func(n Node) bool { return n.ID == "aerr_wait" }); i >= 0 {
+				hung = waited
+				waited = true
+				if err := p.Tap(ctx, ns[i].X(), ns[i].Y()); err != nil {
+					return false, err
+				}
+				nextBack = time.Now().Add(10 * time.Second)
+			}
+		}
+		// Hung, or stuck on a page that back does not leave: start the app again.
+		// Nothing is unsaved at this point.
+		if !restarted && (hung || time.Since(start) > 25*time.Second) {
+			p.log.Warn("starting Huawei Health again", "hung", hung)
+			if _, err := p.sh(ctx, "am force-stop "+huaweiHealth); err != nil {
+				return false, err
+			}
+			if err := p.OpenApp(ctx, huaweiHealth); err != nil {
+				return false, err
+			}
+			restarted = true
+			start = time.Now()
+			nextBack = start.Add(10 * time.Second)
+			continue
+		}
+		if time.Since(start) > 45*time.Second || ctx.Err() != nil {
+			return false, errors.New("could not reach the Huawei Health home screen")
+		}
+		if time.Now().After(nextBack) {
+			if err := p.Key(ctx, "back"); err != nil {
+				return false, err
+			}
+			nextBack = time.Now().Add(2500 * time.Millisecond)
+		}
+	}
+	for _, n := range ns {
+		if n.ID == "content" && n.Text == "Today" {
+			if err := p.Tap(ctx, n.X(), n.Y()); err != nil {
+				return false, err
+			}
+			break
+		}
+	}
+	return false, nil
+}
+
+// tapCard opens a card of the Today tab by its title.
+func (p *Phone) tapCard(ctx context.Context, title string) error {
+	for try := 0; ; try++ {
+		sleep(ctx, 500*time.Millisecond)
+		ns, err := p.Dump(ctx)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(ns, func(n Node) bool {
+			return n.ID == "function_set_items_title" && n.Text == title && n.Top > 220 && n.Bottom < 1350
+		})
+		if i >= 0 {
+			return p.Tap(ctx, ns[i].X(), ns[i].Y())
+		}
+		if try == 10 {
+			return fmt.Errorf("no %s card on the Today page", title)
+		}
+		from, to := 1200, 700
+		if try < 3 { // an earlier call can have left the page scrolled down
+			from, to = 500, 1200
+		}
+		if err := p.Swipe(ctx, 360, from, 360, to, 400); err != nil {
+			return err
+		}
+	}
 }
 
 // giveUp keeps the screen a call failed on for its error, then leaves it.
@@ -550,7 +569,7 @@ func (p *Phone) LogMeal(ctx context.Context, food string, grams int, meal, date 
 			return LogResult{Message: "already logged with this amount, nothing was changed. If the user ate it again, log the total amount with replace_amount", Item: old, Day: before}, nil
 		}
 		if !replace {
-			return res, fmt.Errorf("%s is already in this meal with %s, and saving it again would overwrite that; to change it, send the new total amount with replace_amount", food, old.Amount)
+			return res, fmt.Errorf("%q is already in this meal with %q, and saving it again would overwrite that; to change it, send the new total amount with replace_amount", food, old.Amount)
 		}
 	}
 	others := func(d Day) []Item { return slices.DeleteFunc(slices.Clone(d.Items), sameFood) }
@@ -572,7 +591,7 @@ func (p *Phone) LogMeal(ctx context.Context, food string, grams int, meal, date 
 		return res, fmt.Errorf("%w: the check afterwards failed: %w", errConfirmed, err)
 	}
 	if !ok {
-		return res, fmt.Errorf("%w: the day does not look as expected after saving %+v, it shows %+v", errConfirmed, item, after.Items)
+		return res, fmt.Errorf("%w: the day does not look as expected after saving %q", errConfirmed, fmt.Sprint(item))
 	}
 	return LogResult{Saved: true, Message: "saved and verified on screen", Item: item, Day: after}, nil
 }

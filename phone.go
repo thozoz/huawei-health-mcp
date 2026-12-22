@@ -25,6 +25,7 @@ type Phone struct {
 	queue     chan struct{} // one tool call at a time
 	results   *openResults  // search results left open for the next log_meal
 	failed    []mcp.Content // the screen the running call failed on, if it has left it
+	synced    time.Time     // last cloud sync seen in Huawei Health
 	helper    *helper       // nil until the first use
 	helperOff time.Time     // after a failure, do not try the helper before this
 }

@@ -23,6 +23,9 @@ The server reads the screen through Android's UI Automation and finds buttons by
 | `list_meals` | Read a day's meals and total |
 | `move_meal` | Copy a meal to another day, then delete the original after approval |
 | `delete_meal` | Delete a meal, only if it still matches the list you approved |
+| `get_daily_summary` | Steps, distance, burned and eaten kcal, goals, macros of one of the last 31 days |
+| `list_workouts` | Workouts between two days |
+| `get_workout` | Heart rate, zones, pace, cadence, elevation and splits of one workout |
 | `restart_phone` | Restart the phone, after you say yes |
 | `update` | Install the newest GitHub release on the server |
 | `screenshot`, `ui_dump`, `tap`, `swipe`, `type_text`, `key`, `open_app`, `device_status` | General phone control |
@@ -32,6 +35,7 @@ There is no shell tool on purpose: the server is reachable from the internet.
 ## Things the app taught me
 
 - Huawei keeps one entry per food and meal. Saving the same food again silently overwrites the first amount, so `log_meal` refuses unless you ask for it.
+- Watch data comes to the server's phone through Huawei's cloud, after the app on your own phone has uploaded it. The health tools return the time of the last sync, and `null` where the app has no value.
 - While a page loads it can show the total of one moment and the list of another. A day only counts as read when the total matches its foods and two reads in a row agree.
 - `adb shell input text` cannot type `ş`, `ğ` or `ı`. Text goes through the clipboard instead.
 - The `uiautomator dump` command starts a new Java VM each time and took seconds per read. A small helper (`helper/`) stays open on the phone and answers in about 0.2 seconds. If it fails, the server goes back to the command.
