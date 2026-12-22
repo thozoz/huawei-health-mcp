@@ -265,6 +265,7 @@ func (p *Phone) openRecords(ctx context.Context) error {
 		return slices.ContainsFunc(ns, func(n Node) bool { return n.Text == "Exercise" && n.ID == "content" })
 	}
 	start := time.Now()
+	waited, restarted := false, false
 	nextBack := start.Add(10 * time.Second) // a cold start needs time to finish
 	for {
 		sleep(ctx, 300*time.Millisecond)
@@ -275,11 +276,22 @@ func (p *Phone) openRecords(ctx context.Context) error {
 			if isHome(ns) {
 				break
 			}
-			// "isn't responding" shows up when the phone has just booted.
+			// "isn't responding" shows up when the phone has just booted. If the
+			// app does not recover from it, start it again; nothing is unsaved here.
 			if i := slices.IndexFunc(ns, func(n Node) bool { return n.ID == "aerr_wait" }); i >= 0 {
-				if err := p.Tap(ctx, ns[i].X(), ns[i].Y()); err != nil {
+				if waited && !restarted {
+					restarted = true
+					if _, err := p.sh(ctx, "am force-stop "+huaweiHealth); err != nil {
+						return err
+					}
+					if err := p.OpenApp(ctx, huaweiHealth); err != nil {
+						return err
+					}
+					start = time.Now()
+				} else if err := p.Tap(ctx, ns[i].X(), ns[i].Y()); err != nil {
 					return err
 				}
+				waited = true
 				nextBack = time.Now().Add(10 * time.Second)
 			}
 		}
