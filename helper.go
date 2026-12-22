@@ -26,8 +26,9 @@ type helper struct {
 }
 
 func (p *Phone) startHelper(ctx context.Context) (*helper, error) {
+	// rm: a copy written while adb ran as root cannot be overwritten later.
 	// base64: adb on Windows reads stdin as text and stops at a 0x1A byte.
-	if _, err := p.adb(ctx, []byte(base64.StdEncoding.EncodeToString(helperDex)), "shell", "base64 -d > "+helperPath); err != nil {
+	if _, err := p.adb(ctx, []byte(base64.StdEncoding.EncodeToString(helperDex)), "shell", "rm -f "+helperPath+"; base64 -d > "+helperPath); err != nil {
 		return nil, err
 	}
 	// Not tied to ctx: it outlives this call.
