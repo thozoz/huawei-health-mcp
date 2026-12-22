@@ -112,14 +112,19 @@ func add[In, Out any](s *mcp.Server, p *Phone, t *mcp.Tool, h func(context.Conte
 		if !slices.Contains([]string{"log_meal", "screenshot", "ui_dump", "device_status"}, t.Name) {
 			p.results = nil // this call may leave the search results
 		}
+		p.failed = nil
 		res, out, err := h(ctx, in)
 		p.log.Info("tool", "name", t.Name, "took", time.Since(start).Round(time.Millisecond), "err", err)
 		if err != nil {
 			// Show the caller the screen it stopped on.
-			c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
-			defer cancel()
-			if img, e := jpegScreen(c, p); e == nil {
-				return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: err.Error()}, img}}, zero, nil
+			screen := p.failed
+			if screen == nil {
+				c, cancel := context.WithTimeout(context.WithoutCancel(ctx), 8*time.Second)
+				defer cancel()
+				screen = p.look(c)
+			}
+			if screen != nil {
+				return &mcp.CallToolResult{IsError: true, Content: append([]mcp.Content{&mcp.TextContent{Text: err.Error()}}, screen...)}, zero, nil
 			}
 		}
 		return res, out, err
@@ -128,6 +133,28 @@ func add[In, Out any](s *mcp.Server, p *Phone, t *mcp.Tool, h func(context.Conte
 
 func text(s string) *mcp.CallToolResult {
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: s}}}
+}
+
+// look returns what is on screen now as an image and as text, or nil.
+func (p *Phone) look(ctx context.Context) []mcp.Content {
+	var out []mcp.Content
+	if img, err := jpegScreen(ctx, p); err == nil {
+		out = append(out, img)
+	}
+	if ns, err := p.Dump(ctx); err == nil {
+		out = append(out, &mcp.TextContent{Text: "ui_dump of the screen it stopped on:\n" + dumpText(ns)})
+	}
+	return out
+}
+
+func dumpText(ns []Node) string {
+	var b strings.Builder
+	for _, n := range ns {
+		if n.Visible() {
+			fmt.Fprintf(&b, "%d,%d [%s] %s\n", n.X(), n.Y(), n.ID, n.Text)
+		}
+	}
+	return b.String()
 }
 
 func jpegScreen(ctx context.Context, p *Phone) (*mcp.ImageContent, error) {
@@ -186,13 +213,7 @@ func newServer(p *Phone) *mcp.Server {
 			if err != nil {
 				return nil, nil, err
 			}
-			var b strings.Builder
-			for _, n := range ns {
-				if n.Visible() {
-					fmt.Fprintf(&b, "%d,%d [%s] %s\n", n.X(), n.Y(), n.ID, n.Text)
-				}
-			}
-			return text(b.String()), nil, nil
+			return text(dumpText(ns)), nil, nil
 		})
 	add(s, p, &mcp.Tool{Name: "tap", Description: "Tap a point in device pixels."},
 		func(ctx context.Context, in pointIn) (*mcp.CallToolResult, any, error) {
@@ -310,7 +331,7 @@ uptime; true`)
 	return s
 }
 
-var gramsRe = regexp.MustCompile(`^(\d+)(?:\.0+)? (g|ml)$`)
+var gramsRe = regexp.MustCompile(`(?i)^(\d+)(?:\.0+)? (g|ml)$`)
 
 func moveMeal(ctx context.Context, p *Phone, from, to, meal string, confirm bool) (moveOut, error) {
 	if from == to {
@@ -362,7 +383,7 @@ func moveMeal(ctx context.Context, p *Phone, from, to, meal string, confirm bool
 		if err != nil {
 			return out, fmt.Errorf("%s: %w", it.Name, err)
 		}
-		if r.Item != it {
+		if countItem(Day{Items: []Item{r.Item}}, it) != 1 {
 			return out, fmt.Errorf("%s was saved on %s with %d kcal instead of %d; fix it by hand before deleting the source", it.Name, to, r.Item.Kcal, it.Kcal)
 		}
 		out.Copied = append(out.Copied, it)

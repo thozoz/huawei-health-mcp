@@ -47,8 +47,8 @@ var (
 	dateRe    = regexp.MustCompile(`^(January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2}, \d{4}$`)
 	kcalRe    = regexp.MustCompile(`^([\d,]+) kcal$`)
 	numberRe  = regexp.MustCompile(`^[\d,]+$`)
-	per100Re  = regexp.MustCompile(`^([\d,]+) kcal ?/ ?100 ?(g|ml)$`)
-	servingRe = regexp.MustCompile(`^Serving size: ([\d.,]+) (g|ml)$`)
+	per100Re  = regexp.MustCompile(`(?i)^([\d,]+) kcal ?/ ?100 ?(g|ml)$`)
+	servingRe = regexp.MustCompile(`(?i)^Serving size:\s*([\d.,]+)\s*(g|ml)$`)
 )
 
 func atoi(s string) int {
@@ -137,7 +137,7 @@ func parseFoods(ns []Node) []Food {
 			if i > 1 && slices.Contains(foodTags, name.Text) {
 				name = ns[i-2]
 			}
-			out = append(out, Food{Name: name.Text, Per100: atoi(m[1]), Unit: m[2],
+			out = append(out, Food{Name: name.Text, Per100: atoi(m[1]), Unit: strings.ToLower(m[2]),
 				x: name.X(), y: name.Y(), visible: name.Visible() && n.Visible() && n.Bottom < bottom})
 		}
 	}
@@ -152,7 +152,10 @@ func (p *Phone) waitFor(ctx context.Context, what string, limit time.Duration, o
 			return ns, nil
 		}
 		if ctx.Err() != nil || time.Now().After(deadline) {
-			return ns, fmt.Errorf("unexpected screen: waited for %s (last error: %v)", what, err)
+			if err != nil {
+				return ns, fmt.Errorf("waited for %s, but the screen could not be read: %w", what, err)
+			}
+			return ns, fmt.Errorf("unexpected screen: waited for %s", what)
 		}
 		sleep(ctx, 150*time.Millisecond)
 	}
@@ -351,7 +354,14 @@ func (p *Phone) openRecords(ctx context.Context) error {
 	return err
 }
 
-// leave goes back to the Calorie records page without saving a pending food.
+// giveUp keeps the screen a call failed on for its error, then leaves it.
+func (p *Phone) giveUp(ctx context.Context) {
+	p.failed = p.look(ctx)
+	p.leave(ctx)
+}
+
+// leave goes back to the Calorie records page. Huawei Health has already saved
+// a food once its serving sheet was confirmed, so this does not undo it.
 func (p *Phone) leave(ctx context.Context) {
 	for range 5 {
 		ns, err := p.Dump(ctx)
@@ -454,7 +464,7 @@ func (p *Phone) SearchFood(ctx context.Context, query, meal, date string) ([]Foo
 	}
 	foods, err := p.search(ctx, ns, query)
 	if err != nil {
-		p.leave(ctx)
+		p.giveUp(ctx)
 		return nil, err
 	}
 	p.results = &openResults{date: date, meal: meal, day: d, at: time.Now()}
@@ -490,6 +500,9 @@ type LogResult struct {
 
 func amountText(grams int, unit string) string { return fmt.Sprintf("%d %s", grams, unit) }
 
+// isWeight is true for the units grams are given in. Huawei writes both ml and mL.
+func isWeight(unit string) bool { return strings.EqualFold(unit, "g") || strings.EqualFold(unit, "ml") }
+
 // LogMeal saves one food. Huawei keeps one entry per food and meal: saving the
 // same food again overwrites its amount, so that needs replace.
 func (p *Phone) LogMeal(ctx context.Context, food string, grams int, meal, date string, replace bool) (LogResult, error) {
@@ -505,28 +518,29 @@ func (p *Phone) LogMeal(ctx context.Context, food string, grams int, meal, date 
 	sameFood := func(it Item) bool { return it.Meal == meal && it.Name == food }
 	if i := slices.IndexFunc(before.Items, sameFood); i >= 0 {
 		old := before.Items[i]
-		if old.Amount == amountText(grams, "g") || old.Amount == amountText(grams, "ml") {
+		if number, unit, _ := strings.Cut(old.Amount, " "); number == strconv.Itoa(grams) && isWeight(unit) {
 			return LogResult{Message: "already logged with this amount, nothing was changed. If the user ate it again, log the total amount with replace_amount", Item: old, Day: before}, nil
 		}
 		if !replace {
 			return res, fmt.Errorf("%s is already in this meal with %s, and saving it again would overwrite that; to change it, send the new total amount with replace_amount", food, old.Amount)
 		}
 	}
+	others := func(d Day) []Item { return slices.DeleteFunc(slices.Clone(d.Items), sameFood) }
+	count := len(mealItems(Day{Items: others(before)}, meal)) + 1
 	var item Item
 	if resumed {
-		item, err = p.saveFood(ctx, found, grams, meal)
+		item, err = p.saveFood(ctx, found, grams, meal, count)
 	} else {
-		item, err = p.addFood(ctx, ns, food, grams, meal)
+		item, err = p.addFood(ctx, ns, food, grams, meal, count)
 	}
 	if err != nil {
-		p.leave(ctx)
+		p.giveUp(ctx)
 		return res, fmt.Errorf("%w (it may or may not be saved: check list_meals before trying again)", err)
 	}
 	after, _, err := p.settledDay(ctx, date)
 	if err != nil {
 		return res, fmt.Errorf("saved, but the check failed, look at list_meals before trying again: %w", err)
 	}
-	others := func(d Day) []Item { return slices.DeleteFunc(slices.Clone(d.Items), sameFood) }
 	if countItem(after, item) != 1 || !sameItems(others(before), others(after)) {
 		return res, fmt.Errorf("the day does not look as expected after saving %s %s; look at list_meals before trying again", item.Name, item.Amount)
 	}
@@ -548,14 +562,14 @@ func sameItems(a, b []Item) bool {
 func countItem(d Day, it Item) int {
 	n := 0
 	for _, x := range d.Items {
-		if x == it {
+		if x.Meal == it.Meal && x.Name == it.Name && x.Kcal == it.Kcal && strings.EqualFold(x.Amount, it.Amount) {
 			n++
 		}
 	}
 	return n
 }
 
-func (p *Phone) addFood(ctx context.Context, ns []Node, food string, grams int, meal string) (Item, error) {
+func (p *Phone) addFood(ctx context.Context, ns []Node, food string, grams int, meal string, count int) (Item, error) {
 	ns, err := p.openAdd(ctx, ns, meal)
 	if err != nil {
 		return Item{}, err
@@ -568,20 +582,23 @@ func (p *Phone) addFood(ctx context.Context, ns []Node, food string, grams int, 
 	if i < 0 {
 		return Item{}, fmt.Errorf("%q is not among the visible results; use an exact name from search_food", food)
 	}
-	return p.saveFood(ctx, foods[i], grams, meal)
+	return p.saveFood(ctx, foods[i], grams, meal, count)
 }
 
 // saveFood taps a food in the search results, sets the amount and saves it.
-func (p *Phone) saveFood(ctx context.Context, food Food, grams int, meal string) (Item, error) {
+// count is how many foods the meal holds afterwards.
+func (p *Phone) saveFood(ctx context.Context, food Food, grams int, meal string, count int) (Item, error) {
 	if err := p.Tap(ctx, food.x, food.y); err != nil {
 		return Item{}, err
 	}
-	kcal, err := p.enterAmount(ctx, food.Name, meal, grams)
+	amount, kcal, err := p.enterAmount(ctx, food, meal, grams)
 	if err != nil {
 		return Item{}, err
 	}
-	// The sheet closes and Done becomes active with the food in the basket.
-	ns, err := p.waitFor(ctx, "the food in the basket", 10*time.Second, func(ns []Node) bool { return has(ns, "Done") && !hasServing(ns) })
+	// The number on the basket goes up a moment after the sheet has closed.
+	ns, err := p.waitFor(ctx, fmt.Sprintf("%d foods in the basket next to \"Done\"", count), 10*time.Second, func(ns []Node) bool {
+		return !hasServing(ns) && basketCount(ns) >= count
+	})
 	if err != nil {
 		return Item{}, err
 	}
@@ -597,19 +614,68 @@ func (p *Phone) saveFood(ctx context.Context, food Food, grams int, meal string)
 	if _, err := p.waitText(ctx, "Calorie records"); err != nil {
 		return Item{}, err
 	}
-	return Item{Meal: meal, Name: food.Name, Amount: amountText(grams, food.Unit), Kcal: kcal}, nil
+	return Item{Meal: meal, Name: food.Name, Amount: amount, Kcal: kcal}, nil
+}
+
+// basketCount reads the number on the basket, left of Done, or -1.
+func basketCount(ns []Node) int {
+	count := -1
+	done, ok := find(ns, "Done")
+	for _, n := range ns {
+		if ok && n.Visible() && numberRe.MatchString(n.Text) && n.X() < done.X() && max(n.Y()-done.Y(), done.Y()-n.Y()) < 60 {
+			count = max(count, atoi(n.Text))
+		}
+	}
+	return count
 }
 
 func hasServing(ns []Node) bool {
 	return slices.ContainsFunc(ns, func(n Node) bool { return n.Visible() && servingRe.MatchString(n.Text) })
 }
 
+// sheetUnits returns the unit the amount is typed in and the g or ml tabs below it.
+func sheetUnits(ns []Node) (current string, tabs []Node) {
+	i := slices.IndexFunc(ns, func(n Node) bool { return n.Visible() && servingRe.MatchString(n.Text) })
+	if i < 0 {
+		return "", nil
+	}
+	for _, n := range ns[i+1:] {
+		switch below := n.Y() - ns[i].Y(); {
+		case !n.Visible() || below < 50 || below > 220:
+		case below < 135:
+			if !numberRe.MatchString(strings.ReplaceAll(n.Text, ".", "")) {
+				current = n.Text
+			}
+		case isWeight(n.Text):
+			tabs = append(tabs, n)
+		}
+	}
+	return current, tabs
+}
+
 // enterAmount fills the serving sheet and confirms it only if the sheet shows
-// exactly the wanted food, meal and amount.
-func (p *Phone) enterAmount(ctx context.Context, food, meal string, grams int) (int, error) {
-	ns, err := p.waitFor(ctx, "the serving sheet", 10*time.Second, func(ns []Node) bool { return hasServing(ns) && has(ns, "OK") })
+// exactly the wanted food, meal and amount. It returns the amount as Huawei writes it.
+func (p *Phone) enterAmount(ctx context.Context, food Food, meal string, grams int) (string, int, error) {
+	ns, err := p.waitFor(ctx, `the serving sheet with "Serving size: ... g or ml" and "OK"`, 10*time.Second, func(ns []Node) bool { return hasServing(ns) && has(ns, "OK") })
 	if err != nil {
-		return 0, err
+		return "", 0, err
+	}
+	// Some foods start in cups or pieces.
+	if unit, tabs := sheetUnits(ns); !isWeight(unit) {
+		if len(tabs) == 0 {
+			return "", 0, fmt.Errorf("unexpected screen: the amount is in %q and there is no g or ml to switch to", unit)
+		}
+		tab := tabs[max(0, slices.IndexFunc(tabs, func(n Node) bool { return strings.EqualFold(n.Text, food.Unit) }))]
+		if err := p.Tap(ctx, tab.X(), tab.Y()); err != nil {
+			return "", 0, err
+		}
+		ns, err = p.waitFor(ctx, fmt.Sprintf("the unit to change from %q to %q", unit, tab.Text), 8*time.Second, func(ns []Node) bool {
+			now, _ := sheetUnits(ns)
+			return now == tab.Text && has(ns, "OK")
+		})
+		if err != nil {
+			return "", 0, err
+		}
 	}
 	serving := ns[slices.IndexFunc(ns, func(n Node) bool { return n.Visible() && servingRe.MatchString(n.Text) })]
 	ok, _ := find(ns, "OK")
@@ -624,7 +690,7 @@ func (p *Phone) enterAmount(ctx context.Context, food, meal string, grams int) (
 	}
 	three, found := key("3")
 	if !found {
-		return 0, errors.New("unexpected screen: no keypad")
+		return "", 0, errors.New("unexpected screen: no keypad")
 	}
 	var cmd strings.Builder
 	for range 6 { // the backspace key has no label: it sits above OK, beside 3
@@ -633,32 +699,34 @@ func (p *Phone) enterAmount(ctx context.Context, food, meal string, grams int) (
 	for _, r := range strconv.Itoa(grams) {
 		k, found := key(string(r))
 		if !found {
-			return 0, fmt.Errorf("unexpected screen: no key %c", r)
+			return "", 0, fmt.Errorf("unexpected screen: no key %c", r)
 		}
 		fmt.Fprintf(&cmd, "input tap %d %d; ", k.X(), k.Y())
 	}
 	if _, err := p.sh(ctx, cmd.String()); err != nil {
-		return 0, err
+		return "", 0, err
 	}
-	ns, err = p.waitFor(ctx, fmt.Sprintf("serving size %d", grams), 8*time.Second, func(ns []Node) bool {
-		return has(ns, food) && has(ns, meal) && slices.ContainsFunc(ns, func(n Node) bool {
+	var amount string
+	ns, err = p.waitFor(ctx, fmt.Sprintf(`"Serving size: %d.0" for %q in %q`, grams, food.Name, meal), 8*time.Second, func(ns []Node) bool {
+		return has(ns, food.Name) && has(ns, meal) && slices.ContainsFunc(ns, func(n Node) bool {
 			m := servingRe.FindStringSubmatch(n.Text)
 			if m == nil {
 				return false
 			}
+			amount = amountText(grams, m[2])
 			v, err := strconv.ParseFloat(strings.ReplaceAll(m[1], ",", ""), 64)
 			return err == nil && v == float64(grams)
 		})
 	})
 	if err != nil {
-		return 0, err
+		return "", 0, err
 	}
 	i := slices.IndexFunc(ns, func(n Node) bool { return n.Text == "Calories" && n.Visible() })
 	if i < 0 || i+1 >= len(ns) || !kcalRe.MatchString(ns[i+1].Text) {
-		return 0, errors.New("unexpected screen: no calories on the serving sheet")
+		return "", 0, errors.New("unexpected screen: no calories on the serving sheet")
 	}
 	kcal := atoi(kcalRe.FindStringSubmatch(ns[i+1].Text)[1])
-	return kcal, p.tapText(ctx, ns, "OK")
+	return amount, kcal, p.tapText(ctx, ns, "OK")
 }
 
 // DeleteMeal removes one meal of a day, but only if it still holds exactly
@@ -676,7 +744,7 @@ func (p *Phone) DeleteMeal(ctx context.Context, date, meal string, expect []Item
 		return d, fmt.Errorf("%s of %s changed since it was listed, nothing was deleted", meal, date)
 	}
 	if err := p.emptyMeal(ctx, ns, meal, items); err != nil {
-		p.leave(ctx)
+		p.giveUp(ctx)
 		return d, fmt.Errorf("%w; check list_meals to see what is left", err)
 	}
 	after, _, err := p.settledDay(ctx, date)

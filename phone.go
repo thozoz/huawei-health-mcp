@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 // Phone drives one Android device through the adb command line tool.
@@ -22,6 +24,7 @@ type Phone struct {
 	log       *slog.Logger
 	queue     chan struct{} // one tool call at a time
 	results   *openResults  // search results left open for the next log_meal
+	failed    []mcp.Content // the screen the running call failed on, if it has left it
 	helper    *helper       // nil until the first use
 	helperOff time.Time     // after a failure, do not try the helper before this
 }
