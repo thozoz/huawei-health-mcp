@@ -265,7 +265,7 @@ func (p *Phone) openRecords(ctx context.Context) error {
 		return slices.ContainsFunc(ns, func(n Node) bool { return n.Text == "Exercise" && n.ID == "content" })
 	}
 	start := time.Now()
-	nextBack := start.Add(5 * time.Second) // a cold start needs time to finish
+	nextBack := start.Add(10 * time.Second) // a cold start needs time to finish
 	for {
 		sleep(ctx, 300*time.Millisecond)
 		if ns, err = p.Dump(ctx); err == nil {
@@ -275,8 +275,15 @@ func (p *Phone) openRecords(ctx context.Context) error {
 			if isHome(ns) {
 				break
 			}
+			// "isn't responding" shows up when the phone has just booted.
+			if i := slices.IndexFunc(ns, func(n Node) bool { return n.ID == "aerr_wait" }); i >= 0 {
+				if err := p.Tap(ctx, ns[i].X(), ns[i].Y()); err != nil {
+					return err
+				}
+				nextBack = time.Now().Add(10 * time.Second)
+			}
 		}
-		if time.Since(start) > 25*time.Second || ctx.Err() != nil {
+		if time.Since(start) > 45*time.Second || ctx.Err() != nil {
 			return errors.New("could not reach the Huawei Health home screen")
 		}
 		if time.Now().After(nextBack) {
