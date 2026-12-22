@@ -151,9 +151,15 @@ func notify(ctx context.Context, p *Phone, url, msg string) {
 	defer cancel()
 	req, err := http.NewRequestWithContext(c, http.MethodPost, url, strings.NewReader(msg))
 	if err == nil {
+		if token := os.Getenv("NTFY_TOKEN"); token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
 		var resp *http.Response
 		if resp, err = http.DefaultClient.Do(req); err == nil {
 			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				err = errors.New(resp.Status)
+			}
 		}
 	}
 	if err != nil {

@@ -58,6 +58,8 @@ ssh root@<server> 'cd kh && sh install.sh <phone-ip>:5555'
 
 Then put the PIN in `/etc/kalorihuawei/pin`, authorize the printed adb key on the phone, and run `systemctl start kalorihuawei`. The service listens on port 8080 on all interfaces over plain HTTP, so put HTTPS in front of it.
 
+For an alert when the phone is unreachable for about 3 minutes, set `NTFY_URL` (an [ntfy](https://ntfy.sh) topic URL) and, if the topic needs it, `NTFY_TOKEN` in `/etc/kalorihuawei/env`.
+
 Set `SITE_DIR` in `/etc/kalorihuawei/env` to also serve a folder as a public page at `/`.
 
 ### Updates
