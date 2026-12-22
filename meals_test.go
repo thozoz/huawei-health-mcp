@@ -128,9 +128,9 @@ func TestBasketRowsIgnoresPageBehind(t *testing.T) {
 func TestNotSent(t *testing.T) {
 	for msg, want := range map[string]bool{
 		"adb shell: exit status 1: * daemon started successfully\nadb: device '10.0.0.2:5555' not found": true,
-		"adb shell: exit status 1: adb: device offline": true,
-		"adb shell: exit status 255: ":                  false, // may have run
-		"adb shell: exit status 127: sh: x: not found":  false,
+		"adb shell: exit status 1: adb: device offline":                                                  true,
+		"adb shell: exit status 255: ":                                                                   false, // may have run
+		"adb shell: exit status 127: sh: x: not found":                                                   false,
 	} {
 		if notSent.MatchString(msg) != want {
 			t.Errorf("%q: want %v", msg, want)
