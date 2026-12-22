@@ -228,7 +228,8 @@ func newServer(p *Phone) *mcp.Server {
 	add(s, p, &mcp.Tool{Name: "device_status", Annotations: ro, Description: "Battery, temperature, screen, lock, Wi-Fi and foreground app."},
 		func(ctx context.Context, _ noIn) (*mcp.CallToolResult, any, error) {
 			out, err := p.sh(ctx, `dumpsys battery | grep -E "level|temperature|status|powered: true"
-[ "$(cat /sys/class/power_supply/battery/batt_slate_mode 2>/dev/null)" = 1 ] && echo "charge limit is on and has cut USB power: it reads as unplugged and discharging even with the cable in"
+dumpsys lineagehealth 2>/dev/null | awk '/mIsEnabled:/{on=$2} /^ *Limit:/{l=$2} /mChargeLimitMargin:/{m=$2} END{if(on=="true"&&l&&m) print "  charge limit: on, stops at " l "%, starts again at about " l-m "%"}'
+[ "$(cat /sys/class/power_supply/battery/batt_slate_mode 2>/dev/null)" = 1 ] && echo "  USB power is cut by the charge limit, so it reads as unplugged even with the cable in"
 dumpsys power | grep -m1 mWakefulness=
 dumpsys window policy | grep -m1 " showing="
 dumpsys window | grep mCurrentFocus | tail -1
