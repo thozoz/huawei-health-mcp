@@ -1,0 +1,8 @@
+[Unit]
+Description=Update kalorihuawei when the server asks for it
+
+[Path]
+PathExists=/var/lib/kalorihuawei/update-request
+
+[Install]
+WantedBy=multi-user.target

@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	_ "embed"
 	"encoding/base64"
 	"encoding/xml"
 	"errors"
@@ -16,18 +15,15 @@ import (
 	"time"
 )
 
-//go:embed clip/clip.dex
-var clipDex []byte
-
-const clipPath = "/data/local/tmp/kh-clip.dex"
-
 // Phone drives one Android device through the adb command line tool.
 type Phone struct {
-	serial  string // USB serial or ip:port
-	pinFile string
-	log     *slog.Logger
-	queue   chan struct{} // one tool call at a time
-	clipOK  bool
+	serial    string // USB serial or ip:port
+	pinFile   string
+	log       *slog.Logger
+	queue     chan struct{} // one tool call at a time
+	results   *openResults  // search results left open for the next log_meal
+	helper    *helper       // nil until the first use
+	helperOff time.Time     // after a failure, do not try the helper before this
 }
 
 func NewPhone(serial, pinFile string, log *slog.Logger) *Phone {
@@ -158,7 +154,10 @@ func (p *Phone) rawDump(ctx context.Context) ([]byte, error) {
 	var err error
 	for range 4 {
 		var out []byte
-		out, err = p.adb(ctx, nil, "exec-out", "uiautomator dump /dev/tty")
+		out, err = p.ask(ctx, "dump")
+		if errors.Is(err, errHelper) {
+			out, err = p.adb(ctx, nil, "exec-out", "uiautomator dump /dev/tty")
+		}
 		if err == nil && bytes.Contains(out, []byte("</hierarchy>")) {
 			return out, nil
 		}
@@ -208,19 +207,10 @@ func (p *Phone) Key(ctx context.Context, name string) error {
 
 // TypeText pastes through the clipboard: `input text` cannot type ş, ğ or ı.
 func (p *Phone) TypeText(ctx context.Context, text string) error {
-	if !p.clipOK {
-		// base64: adb on Windows reads stdin as text and stops at a 0x1A byte.
-		if _, err := p.adb(ctx, []byte(base64.StdEncoding.EncodeToString(clipDex)), "shell", "base64 -d > "+clipPath); err != nil {
-			return err
-		}
-		p.clipOK = true
+	if _, err := p.ask(ctx, "clip "+base64.StdEncoding.EncodeToString([]byte(text))); err != nil {
+		return fmt.Errorf("set clipboard: %w", err)
 	}
-	out, err := p.adb(ctx, []byte(text), "shell", "CLASSPATH="+clipPath+" app_process /system/bin Clip")
-	if err != nil || !strings.Contains(string(out), "ok") {
-		p.clipOK = false
-		return fmt.Errorf("set clipboard: %v %s", err, out)
-	}
-	_, err = p.sh(ctx, "input keyevent KEYCODE_PASTE")
+	_, err := p.sh(ctx, "input keyevent KEYCODE_PASTE")
 	return err
 }
 
@@ -260,10 +250,14 @@ var pinFormat = regexp.MustCompile(`^[0-9]{4,16}$`)
 // Unlock wakes the phone and enters the PIN once. It never retries a PIN,
 // because repeated wrong ones make Android lock the keypad.
 func (p *Phone) Unlock(ctx context.Context) error {
-	if err := p.Key(ctx, "wake"); err != nil {
+	// The wake key also restarts the screen timeout when the screen is on.
+	out, err := p.sh(ctx, "dumpsys power | grep -m1 mWakefulness=; input keyevent KEYCODE_WAKEUP")
+	if err != nil {
 		return err
 	}
-	sleep(ctx, 700*time.Millisecond)
+	if !strings.Contains(out, "Awake") {
+		sleep(ctx, 700*time.Millisecond)
+	}
 	if locked, err := p.locked(ctx); err != nil || !locked {
 		return err
 	}

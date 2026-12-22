@@ -1,0 +1,9 @@
+[Unit]
+Description=Update kalorihuawei from GitHub releases
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+StateDirectory=kalorihuawei-update
+ExecStart=/usr/local/sbin/kalorihuawei-update

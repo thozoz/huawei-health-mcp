@@ -8,11 +8,12 @@ User=kalorihuawei
 StateDirectory=kalorihuawei
 Environment=HOME=/var/lib/kalorihuawei
 # Listens on the LAN because the Cloudflare tunnel runs on another machine.
-# PHONE=ip:5555 and optionally NTFY_URL
+# PHONE=ip:5555, optionally NTFY_URL and SITE_DIR (a public page served at /)
 EnvironmentFile=/etc/kalorihuawei/env
 ExecStart=/usr/local/bin/kalorihuawei -addr 0.0.0.0:8080 -serial ${PHONE} -pin-file /etc/kalorihuawei/pin -token-file /etc/kalorihuawei/token
 Restart=always
 RestartSec=5
+TimeoutStopSec=120
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

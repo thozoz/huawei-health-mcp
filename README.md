@@ -6,15 +6,13 @@ Huawei Health's meal log has no API I could use, so this MCP server drives the r
 
 Project page: [android.thozoz.vip](https://android.thozoz.vip)
 
-<img src="site/huawei-arama.png" width="320" alt="Food search in Huawei Health">
-
 ## How it works
 
 ```
 Claude ── HTTPS + key ──> Cloudflare Tunnel ──> MCP server (Go) ── adb over Wi-Fi ──> Android phone
 ```
 
-The server reads the screen with `uiautomator` and finds buttons by their text rather than by fixed coordinates. If a screen is not what it expects, it stops and returns the error with a screenshot.
+The server reads the screen through Android's UI Automation and finds buttons by their text rather than by fixed coordinates. If a screen is not what it expects, it stops and returns the error with a screenshot.
 
 ## Tools
 
@@ -25,6 +23,7 @@ The server reads the screen with `uiautomator` and finds buttons by their text r
 | `list_meals` | Read a day's meals and total |
 | `move_meal` | Copy a meal to another day, then delete the original after approval |
 | `delete_meal` | Delete a meal, only if it still matches the list you approved |
+| `update` | Install the newest GitHub release on the server |
 | `screenshot`, `ui_dump`, `tap`, `swipe`, `type_text`, `key`, `open_app`, `device_status` | General phone control |
 
 There is no shell tool on purpose: the server is reachable from the internet.
@@ -33,7 +32,8 @@ There is no shell tool on purpose: the server is reachable from the internet.
 
 - Huawei keeps one entry per food and meal. Saving the same food again silently overwrites the first amount, so `log_meal` refuses unless you ask for it.
 - While a page loads it can show the total of one moment and the list of another. A day only counts as read when the total matches its foods and two reads in a row agree.
-- `adb shell input text` cannot type `ş`, `ğ` or `ı`. Text goes through the clipboard with a small helper (`clip/`).
+- `adb shell input text` cannot type `ş`, `ğ` or `ı`. Text goes through the clipboard instead.
+- The `uiautomator dump` command starts a new Java VM each time and took seconds per read. A small helper (`helper/`) stays open on the phone and answers in about 0.2 seconds. If it fails, the server goes back to the command.
 
 ## Setup
 
@@ -58,6 +58,12 @@ ssh root@<server> 'cd kh && sh install.sh <phone-ip>:5555'
 
 Then put the PIN in `/etc/kalorihuawei/pin`, authorize the printed adb key on the phone, and run `systemctl start kalorihuawei`. The service listens on port 8080 on all interfaces over plain HTTP, so put HTTPS in front of it.
 
+Set `SITE_DIR` in `/etc/kalorihuawei/env` to also serve a folder as a public page at `/`.
+
+### Updates
+
+Pushing a tag like `v0.2.0` builds a release on GitHub. Tell Claude to update the MCP server and it calls `update`: a root service downloads the newest release, checks its SHA-256, restarts the server, and goes back to the old binary if the new one does not answer. It replaces only the binary; after changes in `deploy/`, run `install.sh` again.
+
 ### Phone scripts (optional, need root and Magisk)
 
 | File | Purpose |
@@ -68,7 +74,7 @@ Then put the PIN in `/etc/kalorihuawei/pin`, authorize the printed adb key on th
 
 ## Limits
 
-- Slow: 10 to 60 seconds per call, because it uses the app like a person would.
+- Usually 2 to 15 seconds per call, because it uses the app like a person would. The first call after a break can take longer.
 - Only foods in Huawei's list, in g or ml. For anything else, pick the closest food and adjust the amount to match the calories.
 - An update to Huawei Health can break the flows.
 
@@ -80,9 +86,9 @@ Personal project, not affiliated with Huawei. For general phone control, see [dr
 go test ./...
 ```
 
-Rebuild the clipboard helper after changing `clip/Clip.java`:
+Rebuild the phone helper after changing `helper/Helper.java`:
 
 ```sh
-javac --release 11 -cp $ANDROID_HOME/platforms/android-36/android.jar -d out clip/Clip.java
-d8 --release --min-api 34 --output out out/Clip.class && cp out/classes.dex clip/clip.dex
+javac --release 11 -cp $ANDROID_HOME/platforms/android-36/android.jar -d out helper/Helper.java
+d8 --release --min-api 34 --output out out/Helper.class && cp out/classes.dex helper/helper.dex
 ```

@@ -6,7 +6,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
-	"embed"
 	"errors"
 	"flag"
 	"fmt"
@@ -22,21 +21,19 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-//go:embed site
-var site embed.FS
-
-// serveSite serves one embedded file of the public page.
-func serveSite(w http.ResponseWriter, r *http.Request) {
-	name := "site/index.html"
-	if r.URL.Path != "/" {
-		name = "site" + r.URL.Path
-	}
-	h := w.Header()
-	h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
-	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Cache-Control", "public, max-age=300")
-	http.ServeFileFS(w, r, site, name)
+// serveSite serves the files of an optional public page.
+func serveSite(dir string) http.Handler {
+	files := http.FileServer(http.Dir(dir))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Cache-Control", "public, max-age=300")
+		files.ServeHTTP(w, r)
+	})
 }
+
+var version = "dev" // set at build time
 
 func main() {
 	if err := run(); err != nil {
@@ -52,7 +49,13 @@ func run() error {
 	pinFile := flag.String("pin-file", filepath.Join(home, ".kalorihuawei-pin"), "file holding the phone's PIN")
 	tokenFile := flag.String("token-file", filepath.Join(home, ".kalorihuawei-token"), "file holding the bearer token")
 	ntfy := flag.String("ntfy", os.Getenv("NTFY_URL"), "ntfy topic URL to alert when the phone goes offline")
+	site := flag.String("site", os.Getenv("SITE_DIR"), "folder with a public web page to serve at /")
+	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
+	if *showVersion {
+		fmt.Println(version)
+		return nil
+	}
 	if *serial == "" {
 		return errors.New("-serial is required")
 	}
@@ -72,22 +75,26 @@ func run() error {
 	go watch(ctx, phone, *ntfy, time.Minute)
 	srv := newServer(phone)
 	mux := http.NewServeMux()
-	for _, path := range []string{"/{$}", "/favicon.ico", "/favicon.svg", "/claude-baglanti.png", "/claude-izinler.png", "/huawei-arama.png", "/huawei-gunluk.png"} {
-		mux.HandleFunc("GET "+path, serveSite)
+	if *site != "" {
+		mux.Handle("/", serveSite(*site))
 	}
 	mux.Handle("/mcp", bearer(token, mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{Stateless: true})))
 	hs := &http.Server{Addr: *addr, Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	drained := make(chan struct{})
 	go func() {
 		<-ctx.Done()
-		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		// Let a running call finish: stopping halfway could leave a meal half saved.
+		c, cancel := context.WithTimeout(context.Background(), callLimit+10*time.Second)
 		defer cancel()
 		_ = hs.Shutdown(c)
+		close(drained)
 	}()
 	log.Info("listening", "addr", *addr, "serial", *serial)
 	if err := hs.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
 		return err
 	}
+	<-drained
 	return nil
 }
 

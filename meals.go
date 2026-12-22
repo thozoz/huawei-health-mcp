@@ -154,7 +154,7 @@ func (p *Phone) waitFor(ctx context.Context, what string, limit time.Duration, o
 		if ctx.Err() != nil || time.Now().After(deadline) {
 			return ns, fmt.Errorf("unexpected screen: waited for %s (last error: %v)", what, err)
 		}
-		sleep(ctx, 400*time.Millisecond)
+		sleep(ctx, 150*time.Millisecond)
 	}
 }
 
@@ -191,6 +191,9 @@ func (p *Phone) settledDay(ctx context.Context, date string) (Day, []Node, error
 			return d, ns, nil
 		} else {
 			last = s
+			if len(d.Items) == 0 { // looks the same as a day that is still loading
+				sleep(ctx, 1300*time.Millisecond)
+			}
 		}
 		sleep(ctx, 700*time.Millisecond)
 	}
@@ -248,7 +251,7 @@ func (p *Phone) openDay(ctx context.Context, date string) (Day, []Node, error) {
 
 func (p *Phone) openRecords(ctx context.Context) error {
 	ns, err := p.Dump(ctx)
-	if err == nil && has(ns, "Quick add") { // left on the add page by an earlier call
+	if err == nil && (has(ns, "Quick add") || len(parseFoods(ns)) > 0) { // left on the add or search page by an earlier call
 		p.leave(ctx)
 		ns, err = p.Dump(ctx)
 	}
@@ -261,8 +264,10 @@ func (p *Phone) openRecords(ctx context.Context) error {
 	isHome := func(ns []Node) bool {
 		return slices.ContainsFunc(ns, func(n Node) bool { return n.Text == "Exercise" && n.ID == "content" })
 	}
-	for try := 0; ; try++ {
-		sleep(ctx, 1500*time.Millisecond)
+	start := time.Now()
+	nextBack := start.Add(5 * time.Second) // a cold start needs time to finish
+	for {
+		sleep(ctx, 300*time.Millisecond)
 		if ns, err = p.Dump(ctx); err == nil {
 			if has(ns, "Calorie records") {
 				return nil
@@ -271,13 +276,14 @@ func (p *Phone) openRecords(ctx context.Context) error {
 				break
 			}
 		}
-		if try == 8 || ctx.Err() != nil {
+		if time.Since(start) > 25*time.Second || ctx.Err() != nil {
 			return errors.New("could not reach the Huawei Health home screen")
 		}
-		if try > 1 { // the first tries give a cold start time to finish
+		if time.Now().After(nextBack) {
 			if err := p.Key(ctx, "back"); err != nil {
 				return err
 			}
+			nextBack = time.Now().Add(2500 * time.Millisecond)
 		}
 	}
 	for _, n := range ns {
@@ -289,7 +295,7 @@ func (p *Phone) openRecords(ctx context.Context) error {
 		}
 	}
 	for try := 0; ; try++ {
-		sleep(ctx, time.Second)
+		sleep(ctx, 500*time.Millisecond)
 		if ns, err = p.Dump(ctx); err != nil {
 			return err
 		}
@@ -328,7 +334,8 @@ func (p *Phone) leave(ctx context.Context) {
 			return
 		}
 		_ = p.Key(ctx, "back")
-		sleep(ctx, time.Second)
+		// Pressing back again before the page changed would go one page too far.
+		_, _ = p.waitFor(ctx, "another page", 2*time.Second, func(now []Node) bool { return !slices.Equal(now, ns) })
 	}
 }
 
@@ -402,17 +409,51 @@ func (p *Phone) search(ctx context.Context, ns []Node, query string) ([]Food, er
 	return parseFoods(ns), nil
 }
 
-// SearchFood lists Huawei's foods for query. Nothing is saved.
-func (p *Phone) SearchFood(ctx context.Context, query string) ([]Food, error) {
-	_, ns, err := p.openDay(ctx, time.Now().Format(time.DateOnly))
+// openResults says which day and meal the search results on screen belong to.
+type openResults struct {
+	date, meal string
+	day        Day
+	at         time.Time
+}
+
+// SearchFood lists Huawei's foods for query. Nothing is saved. The results stay
+// on screen so that a log_meal for the same day and meal can continue there.
+func (p *Phone) SearchFood(ctx context.Context, query, meal, date string) ([]Food, error) {
+	p.results = nil
+	d, ns, err := p.openDay(ctx, date)
 	if err != nil {
 		return nil, err
 	}
-	defer p.leave(ctx)
-	if ns, err = p.openAdd(ctx, ns, "Breakfast"); err != nil {
+	if ns, err = p.openAdd(ctx, ns, meal); err != nil {
 		return nil, err
 	}
-	return p.search(ctx, ns, query)
+	foods, err := p.search(ctx, ns, query)
+	if err != nil {
+		p.leave(ctx)
+		return nil, err
+	}
+	p.results = &openResults{date: date, meal: meal, day: d, at: time.Now()}
+	return foods, nil
+}
+
+// resume finds food in the results a search_food left open. Those screens do
+// not show the day, so anything unexpected means starting over instead.
+func (p *Phone) resume(ctx context.Context, food, meal, date string) (Day, Food, bool) {
+	r := p.results
+	p.results = nil
+	if r == nil || r.date != date || r.meal != meal || time.Since(r.at) > 3*time.Minute || p.Unlock(ctx) != nil {
+		return Day{}, Food{}, false
+	}
+	ns, err := p.Dump(ctx)
+	if err != nil || !has(ns, "Done") || hasServing(ns) {
+		return Day{}, Food{}, false
+	}
+	foods := parseFoods(ns)
+	i := slices.IndexFunc(foods, func(f Food) bool { return f.Name == food && f.visible })
+	if i < 0 {
+		return Day{}, Food{}, false
+	}
+	return r.day, foods[i], true
 }
 
 type LogResult struct {
@@ -428,9 +469,13 @@ func amountText(grams int, unit string) string { return fmt.Sprintf("%d %s", gra
 // same food again overwrites its amount, so that needs replace.
 func (p *Phone) LogMeal(ctx context.Context, food string, grams int, meal, date string, replace bool) (LogResult, error) {
 	var res LogResult
-	before, ns, err := p.openDay(ctx, date)
-	if err != nil {
-		return res, err
+	var ns []Node
+	var err error
+	before, found, resumed := p.resume(ctx, food, meal, date)
+	if !resumed {
+		if before, ns, err = p.openDay(ctx, date); err != nil {
+			return res, err
+		}
 	}
 	sameFood := func(it Item) bool { return it.Meal == meal && it.Name == food }
 	if i := slices.IndexFunc(before.Items, sameFood); i >= 0 {
@@ -442,7 +487,12 @@ func (p *Phone) LogMeal(ctx context.Context, food string, grams int, meal, date 
 			return res, fmt.Errorf("%s is already in this meal with %s, and saving it again would overwrite that; to change it, send the new total amount with replace_amount", food, old.Amount)
 		}
 	}
-	item, err := p.addFood(ctx, ns, food, grams, meal)
+	var item Item
+	if resumed {
+		item, err = p.saveFood(ctx, found, grams, meal)
+	} else {
+		item, err = p.addFood(ctx, ns, food, grams, meal)
+	}
 	if err != nil {
 		p.leave(ctx)
 		return res, fmt.Errorf("%w (it may or may not be saved: check list_meals before trying again)", err)
@@ -493,15 +543,20 @@ func (p *Phone) addFood(ctx context.Context, ns []Node, food string, grams int, 
 	if i < 0 {
 		return Item{}, fmt.Errorf("%q is not among the visible results; use an exact name from search_food", food)
 	}
-	if err := p.Tap(ctx, foods[i].x, foods[i].y); err != nil {
+	return p.saveFood(ctx, foods[i], grams, meal)
+}
+
+// saveFood taps a food in the search results, sets the amount and saves it.
+func (p *Phone) saveFood(ctx context.Context, food Food, grams int, meal string) (Item, error) {
+	if err := p.Tap(ctx, food.x, food.y); err != nil {
 		return Item{}, err
 	}
-	kcal, err := p.enterAmount(ctx, food, grams)
+	kcal, err := p.enterAmount(ctx, food.Name, meal, grams)
 	if err != nil {
 		return Item{}, err
 	}
 	// The sheet closes and Done becomes active with the food in the basket.
-	ns, err = p.waitFor(ctx, "the food in the basket", 10*time.Second, func(ns []Node) bool { return has(ns, "Done") && !hasServing(ns) })
+	ns, err := p.waitFor(ctx, "the food in the basket", 10*time.Second, func(ns []Node) bool { return has(ns, "Done") && !hasServing(ns) })
 	if err != nil {
 		return Item{}, err
 	}
@@ -509,12 +564,15 @@ func (p *Phone) addFood(ctx context.Context, ns []Node, food string, grams int, 
 		return Item{}, err
 	}
 	// After a search, Done saves but returns to the add page, not to the day.
-	sleep(ctx, 2500*time.Millisecond)
+	saved := func(ns []Node) bool { return has(ns, "Quick add") || has(ns, "Calorie records") }
+	if _, err := p.waitFor(ctx, "the add page after Done", 10*time.Second, saved); err != nil {
+		return Item{}, err
+	}
 	p.leave(ctx)
 	if _, err := p.waitText(ctx, "Calorie records"); err != nil {
 		return Item{}, err
 	}
-	return Item{Meal: meal, Name: food, Amount: amountText(grams, foods[i].Unit), Kcal: kcal}, nil
+	return Item{Meal: meal, Name: food.Name, Amount: amountText(grams, food.Unit), Kcal: kcal}, nil
 }
 
 func hasServing(ns []Node) bool {
@@ -522,8 +580,8 @@ func hasServing(ns []Node) bool {
 }
 
 // enterAmount fills the serving sheet and confirms it only if the sheet shows
-// exactly the wanted amount.
-func (p *Phone) enterAmount(ctx context.Context, food string, grams int) (int, error) {
+// exactly the wanted food, meal and amount.
+func (p *Phone) enterAmount(ctx context.Context, food, meal string, grams int) (int, error) {
 	ns, err := p.waitFor(ctx, "the serving sheet", 10*time.Second, func(ns []Node) bool { return hasServing(ns) && has(ns, "OK") })
 	if err != nil {
 		return 0, err
@@ -558,7 +616,7 @@ func (p *Phone) enterAmount(ctx context.Context, food string, grams int) (int, e
 		return 0, err
 	}
 	ns, err = p.waitFor(ctx, fmt.Sprintf("serving size %d", grams), 8*time.Second, func(ns []Node) bool {
-		return has(ns, food) && slices.ContainsFunc(ns, func(n Node) bool {
+		return has(ns, food) && has(ns, meal) && slices.ContainsFunc(ns, func(n Node) bool {
 			m := servingRe.FindStringSubmatch(n.Text)
 			if m == nil {
 				return false

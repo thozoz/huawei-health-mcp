@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -17,6 +18,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+//go:embed icon.png
+var iconPNG []byte
+
 // Cloudflare drops requests that stay silent for about 100 seconds.
 const callLimit = 95 * time.Second
 
@@ -24,8 +28,8 @@ const instructions = `You operate a real Android phone that belongs to the user,
 
 Logging a meal from a photo or a description:
 1. Work out each food and its kcal. If the package shows nutrition values, use those.
-2. search_food with a short Turkish name. Pick the closest food by name and kcal_per_100.
-3. log_meal with that exact name. Choose grams so the kcal matches your estimate: grams = kcal / kcal_per_100 * 100.
+2. search_food with a short Turkish name and the meal and date you will log to. Pick the closest food by name and kcal_per_100.
+3. log_meal right away with that exact name, meal and date. For several foods, finish one before searching the next. Choose grams so the kcal matches your estimate: grams = kcal / kcal_per_100 * 100.
 4. Tell the user what was saved. log_meal checks the screen itself.
 If a call fails or times out, run list_meals before you try again, so nothing is logged twice.
 
@@ -57,6 +61,8 @@ type (
 	}
 	searchIn struct {
 		Query string `json:"query" jsonschema:"food name, Turkish works best"`
+		Meal  string `json:"meal" jsonschema:"the meal you will log to: breakfast, lunch, dinner, morning_snack, afternoon_snack or evening_snack"`
+		Date  string `json:"date,omitempty" jsonschema:"the day you will log to, YYYY-MM-DD, today when empty"`
 	}
 	dayIn struct {
 		Date string `json:"date,omitempty" jsonschema:"YYYY-MM-DD, today when empty"`
@@ -102,6 +108,9 @@ func add[In, Out any](s *mcp.Server, p *Phone, t *mcp.Tool, h func(context.Conte
 			return nil, zero, err
 		}
 		defer release()
+		if !slices.Contains([]string{"log_meal", "screenshot", "ui_dump", "device_status"}, t.Name) {
+			p.results = nil // this call may leave the search results
+		}
 		res, out, err := h(ctx, in)
 		p.log.Info("tool", "name", t.Name, "took", time.Since(start).Round(time.Millisecond), "err", err)
 		if err != nil {
@@ -151,13 +160,9 @@ func orToday(date string) string {
 }
 
 func newServer(p *Phone) *mcp.Server {
-	png, err := site.ReadFile("site/icon.png")
-	if err != nil {
-		panic(err) // embedded at build time
-	}
 	// Claude only reads inline PNG or JPEG icons, not URLs.
-	icon := mcp.Icon{Source: "data:image/png;base64," + base64.StdEncoding.EncodeToString(png), MIMEType: "image/png", Sizes: []string{"96x96"}}
-	s := mcp.NewServer(&mcp.Implementation{Name: "kalorihuawei", Title: "Android MCP", Version: "0.1.0", Icons: []mcp.Icon{icon}}, &mcp.ServerOptions{Instructions: instructions})
+	icon := mcp.Icon{Source: "data:image/png;base64," + base64.StdEncoding.EncodeToString(iconPNG), MIMEType: "image/png", Sizes: []string{"96x96"}}
+	s := mcp.NewServer(&mcp.Implementation{Name: "kalorihuawei", Title: "Android MCP", Version: version, Icons: []mcp.Icon{icon}}, &mcp.ServerOptions{Instructions: instructions})
 	ro := &mcp.ToolAnnotations{ReadOnlyHint: true}
 	done := func(err error) (*mcp.CallToolResult, any, error) {
 		if err != nil {
@@ -215,7 +220,9 @@ func newServer(p *Phone) *mcp.Server {
 			if err := p.Unlock(ctx); err != nil {
 				return nil, nil, err
 			}
-			return done(p.OpenApp(ctx, in.Package))
+			err := p.OpenApp(ctx, in.Package)
+			sleep(ctx, time.Second) // so that the next look shows the app, not the screen before it
+			return done(err)
 		})
 	add(s, p, &mcp.Tool{Name: "device_status", Annotations: ro, Description: "Battery, temperature, screen, lock, Wi-Fi and foreground app."},
 		func(ctx context.Context, _ noIn) (*mcp.CallToolResult, any, error) {
@@ -233,12 +240,16 @@ uptime; true`)
 			d, _, err := p.openDay(ctx, orToday(in.Date))
 			return nil, d, err
 		})
-	add(s, p, &mcp.Tool{Name: "search_food", Annotations: ro, Description: "Search Huawei Health's food list. Returns names with kcal per 100 g or ml. Saves nothing."},
+	add(s, p, &mcp.Tool{Name: "search_food", Annotations: ro, Description: "Search Huawei Health's food list. Returns names with kcal per 100 g or ml. Saves nothing. Leaves the results open, so a log_meal right after it with the same meal and date is much faster."},
 		func(ctx context.Context, in searchIn) (*mcp.CallToolResult, foodsOut, error) {
 			if strings.TrimSpace(in.Query) == "" {
 				return nil, foodsOut{}, errors.New("query is empty")
 			}
-			f, err := p.SearchFood(ctx, strings.TrimSpace(in.Query))
+			meal, err := mealName(in.Meal)
+			if err != nil {
+				return nil, foodsOut{}, err
+			}
+			f, err := p.SearchFood(ctx, strings.TrimSpace(in.Query), meal, orToday(in.Date))
 			return nil, foodsOut{f}, err
 		})
 	add(s, p, &mcp.Tool{Name: "log_meal", Description: "Log one food in Huawei Health and verify it on screen. A meal holds each food once: to add more of a food already there, send the total amount with replace_amount."},
@@ -273,6 +284,16 @@ uptime; true`)
 			}
 			r, err := moveMeal(ctx, p, in.From, in.To, meal, in.ConfirmDelete)
 			return nil, r, err
+		})
+	// Not through add: updating does not touch the phone, and the restart waits for the running call.
+	mcp.AddTool(s, &mcp.Tool{Name: "update", Description: "Update this server to the newest GitHub release. Only when the user asks. Call it again after about 30 seconds to see whether the new version is running."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ noIn) (*mcp.CallToolResult, any, error) {
+			msg, err := requestUpdate(ctx, updateRequest, updateResult, 80*time.Second)
+			p.log.Info("tool", "name", "update", "msg", msg, "err", err)
+			if err != nil {
+				return nil, nil, err
+			}
+			return text("running version: " + version + "\n" + msg), nil, nil
 		})
 	return s
 }
