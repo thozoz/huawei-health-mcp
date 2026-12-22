@@ -491,6 +491,17 @@ func (p *Phone) resume(ctx context.Context, food, meal, date string) (Day, Food,
 	return r.day, foods[i], true
 }
 
+// errConfirmed marks errors after OK was tapped, which is when Huawei Health saves.
+var errConfirmed = errors.New("PROBABLY SAVED, OK was already tapped; check list_meals before trying again")
+
+// saveError makes a log_meal error start with whether the food was saved.
+func saveError(err error) error {
+	if errors.Is(err, errConfirmed) {
+		return err
+	}
+	return fmt.Errorf("NOT SAVED, it stopped before OK was tapped: %w", err)
+}
+
 type LogResult struct {
 	Saved   bool   `json:"saved"`
 	Message string `json:"message"`
@@ -512,7 +523,7 @@ func (p *Phone) LogMeal(ctx context.Context, food string, grams int, meal, date 
 	before, found, resumed := p.resume(ctx, food, meal, date)
 	if !resumed {
 		if before, ns, err = p.openDay(ctx, date); err != nil {
-			return res, err
+			return res, saveError(err)
 		}
 	}
 	sameFood := func(it Item) bool { return it.Meal == meal && it.Name == food }
@@ -535,14 +546,14 @@ func (p *Phone) LogMeal(ctx context.Context, food string, grams int, meal, date 
 	}
 	if err != nil {
 		p.giveUp(ctx)
-		return res, fmt.Errorf("%w (it may or may not be saved: check list_meals before trying again)", err)
+		return res, saveError(err)
 	}
 	after, _, err := p.settledDay(ctx, date)
 	if err != nil {
-		return res, fmt.Errorf("saved, but the check failed, look at list_meals before trying again: %w", err)
+		return res, fmt.Errorf("%w: the check afterwards failed: %w", errConfirmed, err)
 	}
 	if countItem(after, item) != 1 || !sameItems(others(before), others(after)) {
-		return res, fmt.Errorf("the day does not look as expected after saving %s %s; look at list_meals before trying again", item.Name, item.Amount)
+		return res, fmt.Errorf("%w: the day does not look as expected after saving %s %s", errConfirmed, item.Name, item.Amount)
 	}
 	return LogResult{Saved: true, Message: "saved and verified on screen", Item: item, Day: after}, nil
 }
@@ -587,11 +598,18 @@ func (p *Phone) addFood(ctx context.Context, ns []Node, food string, grams int, 
 
 // saveFood taps a food in the search results, sets the amount and saves it.
 // count is how many foods the meal holds afterwards.
-func (p *Phone) saveFood(ctx context.Context, food Food, grams int, meal string, count int) (Item, error) {
+func (p *Phone) saveFood(ctx context.Context, food Food, grams int, meal string, count int) (_ Item, err error) {
 	if err := p.Tap(ctx, food.x, food.y); err != nil {
 		return Item{}, err
 	}
 	amount, kcal, err := p.enterAmount(ctx, food, meal, grams)
+	if amount != "" { // OK was tapped, even if that tap returned an error
+		defer func() {
+			if err != nil {
+				err = fmt.Errorf("%w: %w", errConfirmed, err)
+			}
+		}()
+	}
 	if err != nil {
 		return Item{}, err
 	}
@@ -654,7 +672,8 @@ func sheetUnits(ns []Node) (current string, tabs []Node) {
 }
 
 // enterAmount fills the serving sheet and confirms it only if the sheet shows
-// exactly the wanted food, meal and amount. It returns the amount as Huawei writes it.
+// exactly the wanted food, meal and amount. It returns the amount as Huawei writes
+// it, which is empty when OK was not tapped.
 func (p *Phone) enterAmount(ctx context.Context, food Food, meal string, grams int) (string, int, error) {
 	// Two equal reads: while the sheet slides up, taps land on the wrong keys.
 	var last []Node

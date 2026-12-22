@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -120,5 +122,15 @@ func TestBasketRowsIgnoresPageBehind(t *testing.T) {
 	ns[0].Top, ns[0].Bottom = 690, 710 // drawn lower than the basket title, but behind it
 	if r := basketRows(ns); len(r) != 1 || r[0].Text != "4 kcal/3 g" {
 		t.Fatalf("got %+v", r)
+	}
+}
+
+func TestSaveErrorSaysWhetherSaved(t *testing.T) {
+	cause := errors.New("unexpected screen")
+	if got := saveError(cause).Error(); !strings.HasPrefix(got, "NOT SAVED") {
+		t.Errorf("got %q", got)
+	}
+	if got := saveError(fmt.Errorf("%w: %w", errConfirmed, cause)).Error(); !strings.HasPrefix(got, "PROBABLY SAVED") || !strings.Contains(got, cause.Error()) {
+		t.Errorf("got %q", got)
 	}
 }
