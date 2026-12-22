@@ -72,6 +72,7 @@ Pushing a tag like `v0.2.0` builds a release on GitHub. Tell Claude to update th
 |---|---|
 | `phone/service.d/wifi-adb.sh` | adb over Wi-Fi after every boot, open only to the IPs you list |
 | `phone/service.d/adb-recovery.sh` | Turns USB debugging back on at boot for trusted PCs |
+| `phone/service.d/charge-limit.sh` | Makes the LineageOS charge limit work on the Galaxy A21s |
 | `phone/service.d/touchblock.sh`, `phone/touchblock/` | Disables a broken touchscreen that taps by itself |
 
 ## Limits
