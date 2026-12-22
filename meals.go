@@ -265,7 +265,7 @@ func (p *Phone) openRecords(ctx context.Context) error {
 		return slices.ContainsFunc(ns, func(n Node) bool { return n.Text == "Exercise" && n.ID == "content" })
 	}
 	start := time.Now()
-	waited, restarted := false, false
+	waited, hung, restarted := false, false, false
 	nextBack := start.Add(10 * time.Second) // a cold start needs time to finish
 	for {
 		sleep(ctx, 300*time.Millisecond)
@@ -276,24 +276,30 @@ func (p *Phone) openRecords(ctx context.Context) error {
 			if isHome(ns) {
 				break
 			}
-			// "isn't responding" shows up when the phone has just booted. If the
-			// app does not recover from it, start it again; nothing is unsaved here.
+			// "isn't responding" shows up when the phone has just booted.
 			if i := slices.IndexFunc(ns, func(n Node) bool { return n.ID == "aerr_wait" }); i >= 0 {
-				if waited && !restarted {
-					restarted = true
-					if _, err := p.sh(ctx, "am force-stop "+huaweiHealth); err != nil {
-						return err
-					}
-					if err := p.OpenApp(ctx, huaweiHealth); err != nil {
-						return err
-					}
-					start = time.Now()
-				} else if err := p.Tap(ctx, ns[i].X(), ns[i].Y()); err != nil {
+				hung = waited
+				waited = true
+				if err := p.Tap(ctx, ns[i].X(), ns[i].Y()); err != nil {
 					return err
 				}
-				waited = true
 				nextBack = time.Now().Add(10 * time.Second)
 			}
+		}
+		// Hung, or stuck on a page that back does not leave: start the app again.
+		// Nothing is unsaved at this point.
+		if !restarted && (hung || time.Since(start) > 25*time.Second) {
+			p.log.Warn("starting Huawei Health again", "hung", hung)
+			if _, err := p.sh(ctx, "am force-stop "+huaweiHealth); err != nil {
+				return err
+			}
+			if err := p.OpenApp(ctx, huaweiHealth); err != nil {
+				return err
+			}
+			restarted = true
+			start = time.Now()
+			nextBack = start.Add(10 * time.Second)
+			continue
 		}
 		if time.Since(start) > 45*time.Second || ctx.Err() != nil {
 			return errors.New("could not reach the Huawei Health home screen")

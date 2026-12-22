@@ -23,6 +23,7 @@ The server reads the screen through Android's UI Automation and finds buttons by
 | `list_meals` | Read a day's meals and total |
 | `move_meal` | Copy a meal to another day, then delete the original after approval |
 | `delete_meal` | Delete a meal, only if it still matches the list you approved |
+| `restart_phone` | Restart the phone, after you say yes |
 | `update` | Install the newest GitHub release on the server |
 | `screenshot`, `ui_dump`, `tap`, `swipe`, `type_text`, `key`, `open_app`, `device_status` | General phone control |
 
