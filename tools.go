@@ -381,7 +381,11 @@ func moveMeal(ctx context.Context, p *Phone, from, to, meal string, confirm bool
 		grams, _ := strconv.Atoi(m[1])
 		r, err := p.LogMeal(ctx, it.Name, grams, meal, to, false)
 		if err != nil {
-			return out, fmt.Errorf("%s: %w", it.Name, err)
+			var copied []string
+			for _, c := range out.Copied {
+				copied = append(copied, c.Name)
+			}
+			return out, fmt.Errorf("%s: %w. Already on %s: %q. The source was not changed", it.Name, err, to, copied)
 		}
 		if countItem(Day{Items: []Item{r.Item}}, it) != 1 {
 			return out, fmt.Errorf("%s was saved on %s with %d kcal instead of %d; fix it by hand before deleting the source", it.Name, to, r.Item.Kcal, it.Kcal)

@@ -14,6 +14,8 @@ ExecStart=/usr/local/bin/kalorihuawei -addr 0.0.0.0:8080 -serial ${PHONE} -pin-f
 Restart=always
 RestartSec=5
 TimeoutStopSec=120
+# Stop only the server at first: the call it still finishes needs its adb.
+KillMode=mixed
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

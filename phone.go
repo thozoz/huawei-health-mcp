@@ -48,7 +48,24 @@ func (p *Phone) Acquire(ctx context.Context) (release func(), err error) {
 	return release, nil
 }
 
+// notSent matches adb errors where the command never reached the phone.
+var notSent = regexp.MustCompile(`device '[^']*' not found|device offline`)
+
+// adb runs one adb command. When the link is down it connects and runs it again,
+// but only if the phone never got it: a tap must not happen twice.
 func (p *Phone) adb(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
+	out, err := p.adbOnce(ctx, stdin, args...)
+	if err == nil || !notSent.MatchString(err.Error()) || ctx.Err() != nil {
+		return out, err
+	}
+	p.log.Warn("adb link lost, connecting again", "err", err)
+	if e := p.connect(ctx); e != nil {
+		return out, e
+	}
+	return p.adbOnce(ctx, stdin, args...)
+}
+
+func (p *Phone) adbOnce(ctx context.Context, stdin []byte, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, "adb", append([]string{"-s", p.serial}, args...)...)
 	cmd.WaitDelay = 2 * time.Second
 	if stdin != nil {
@@ -75,7 +92,7 @@ func (p *Phone) connect(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	for try := 0; ; try++ {
-		out, err := p.adb(ctx, nil, "get-state")
+		out, err := p.adbOnce(ctx, nil, "get-state")
 		if err == nil && strings.TrimSpace(string(out)) == "device" {
 			return nil
 		}

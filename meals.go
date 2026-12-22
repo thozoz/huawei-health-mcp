@@ -209,6 +209,23 @@ func (p *Phone) settledDay(ctx context.Context, date string) (Day, []Node, error
 	return Day{}, nil, fmt.Errorf("could not read the day: %w", err)
 }
 
+// dayAfter reads the day after a change until ok accepts it. The page can keep
+// showing the old list for a while, and two equal reads do not rule that out.
+func (p *Phone) dayAfter(ctx context.Context, date string, ok func(Day) bool) (Day, bool, error) {
+	deadline := time.Now().Add(12 * time.Second)
+	for {
+		d, _, err := p.settledDay(ctx, date)
+		if err != nil || ok(d) {
+			return d, err == nil, err
+		}
+		p.log.Warn("the day does not show the change yet", "date", date, "items", d.Items)
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			return d, false, nil
+		}
+		sleep(ctx, 500*time.Millisecond)
+	}
+}
+
 // openDay brings up the Calorie records page of date (YYYY-MM-DD).
 func (p *Phone) openDay(ctx context.Context, date string) (Day, []Node, error) {
 	want, err := time.Parse(time.DateOnly, date)
@@ -548,12 +565,14 @@ func (p *Phone) LogMeal(ctx context.Context, food string, grams int, meal, date 
 		p.giveUp(ctx)
 		return res, saveError(err)
 	}
-	after, _, err := p.settledDay(ctx, date)
+	after, ok, err := p.dayAfter(ctx, date, func(d Day) bool {
+		return countItem(d, item) == 1 && sameItems(others(before), others(d))
+	})
 	if err != nil {
 		return res, fmt.Errorf("%w: the check afterwards failed: %w", errConfirmed, err)
 	}
-	if countItem(after, item) != 1 || !sameItems(others(before), others(after)) {
-		return res, fmt.Errorf("%w: the day does not look as expected after saving %s %s", errConfirmed, item.Name, item.Amount)
+	if !ok {
+		return res, fmt.Errorf("%w: the day does not look as expected after saving %+v, it shows %+v", errConfirmed, item, after.Items)
 	}
 	return LogResult{Saved: true, Message: "saved and verified on screen", Item: item, Day: after}, nil
 }
@@ -732,8 +751,11 @@ func (p *Phone) enterAmount(ctx context.Context, food Food, meal string, grams i
 		return "", 0, err
 	}
 	var amount string
+	last = nil // the calories can change a moment after the serving size
 	ns, err = p.waitFor(ctx, fmt.Sprintf(`"Serving size: %d.0" for %q in %q`, grams, food.Name, meal), 8*time.Second, func(ns []Node) bool {
-		return has(ns, food.Name) && has(ns, meal) && slices.ContainsFunc(ns, func(n Node) bool {
+		still := slices.Equal(ns, last)
+		last = ns
+		return still && has(ns, food.Name) && has(ns, meal) && slices.ContainsFunc(ns, func(n Node) bool {
 			m := servingRe.FindStringSubmatch(n.Text)
 			if m == nil {
 				return false
@@ -772,12 +794,14 @@ func (p *Phone) DeleteMeal(ctx context.Context, date, meal string, expect []Item
 		p.giveUp(ctx)
 		return d, fmt.Errorf("%w; check list_meals to see what is left", err)
 	}
-	after, _, err := p.settledDay(ctx, date)
+	after, ok, err := p.dayAfter(ctx, date, func(now Day) bool {
+		return len(mealItems(now, meal)) == 0 && len(now.Items) == len(d.Items)-len(items)
+	})
 	if err != nil {
 		return d, err
 	}
-	if left := mealItems(after, meal); len(left) > 0 || len(after.Items) != len(d.Items)-len(items) {
-		return after, fmt.Errorf("the page still shows %d foods in %s", len(left), meal)
+	if !ok {
+		return after, fmt.Errorf("the page still shows %d foods in %s", len(mealItems(after, meal)), meal)
 	}
 	return after, nil
 }
