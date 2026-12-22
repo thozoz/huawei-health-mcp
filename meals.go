@@ -656,7 +656,13 @@ func sheetUnits(ns []Node) (current string, tabs []Node) {
 // enterAmount fills the serving sheet and confirms it only if the sheet shows
 // exactly the wanted food, meal and amount. It returns the amount as Huawei writes it.
 func (p *Phone) enterAmount(ctx context.Context, food Food, meal string, grams int) (string, int, error) {
-	ns, err := p.waitFor(ctx, `the serving sheet with "Serving size: ... g or ml" and "OK"`, 10*time.Second, func(ns []Node) bool { return hasServing(ns) && has(ns, "OK") })
+	// Two equal reads: while the sheet slides up, taps land on the wrong keys.
+	var last []Node
+	ns, err := p.waitFor(ctx, `the serving sheet to stop moving, with "Serving size: ... g or ml", the keypad and "OK"`, 10*time.Second, func(ns []Node) bool {
+		still := slices.Equal(ns, last)
+		last = ns
+		return still && hasServing(ns) && has(ns, ".") && has(ns, "OK")
+	})
 	if err != nil {
 		return "", 0, err
 	}
