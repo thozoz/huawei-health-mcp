@@ -1,0 +1,22 @@
+[Unit]
+Description=kalorihuawei MCP server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=kalorihuawei
+StateDirectory=kalorihuawei
+Environment=HOME=/var/lib/kalorihuawei
+# Listens on the LAN because the Cloudflare tunnel runs on another machine.
+# PHONE=ip:5555 and optionally NTFY_URL
+EnvironmentFile=/etc/kalorihuawei/env
+ExecStart=/usr/local/bin/kalorihuawei -addr 0.0.0.0:8080 -serial ${PHONE} -pin-file /etc/kalorihuawei/pin -token-file /etc/kalorihuawei/token
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

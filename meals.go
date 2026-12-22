@@ -1,0 +1,682 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// shortcut: labels are matched in English, so the phone's language must stay
+// English; add a label table if that ever changes.
+
+const huaweiHealth = "com.huawei.health"
+
+var mealNames = map[string]string{
+	"breakfast": "Breakfast", "lunch": "Lunch", "dinner": "Dinner",
+	"morning_snack": "Extra morning meal", "afternoon_snack": "Extra afternoon meal", "evening_snack": "Extra evening meal",
+}
+
+type Item struct {
+	Meal   string `json:"meal"`
+	Name   string `json:"name"`
+	Amount string `json:"amount"`
+	Kcal   int    `json:"kcal"`
+}
+
+type Day struct {
+	Date  string `json:"date"`
+	Total int    `json:"total_kcal"`
+	Items []Item `json:"items"`
+}
+
+type Food struct {
+	Name    string `json:"name"`
+	Per100  int    `json:"kcal_per_100"`
+	Unit    string `json:"unit"`
+	x, y    int
+	visible bool
+}
+
+var (
+	dateRe    = regexp.MustCompile(`^(January|February|March|April|May|June|July|August|September|October|November|December) \d{1,2}, \d{4}$`)
+	kcalRe    = regexp.MustCompile(`^([\d,]+) kcal$`)
+	numberRe  = regexp.MustCompile(`^[\d,]+$`)
+	per100Re  = regexp.MustCompile(`^([\d,]+) kcal ?/ ?100 ?(g|ml)$`)
+	servingRe = regexp.MustCompile(`^Serving size: ([\d.,]+) (g|ml)$`)
+)
+
+func atoi(s string) int {
+	n, _ := strconv.Atoi(strings.ReplaceAll(s, ",", ""))
+	return n
+}
+
+func find(ns []Node, text string) (Node, bool) {
+	i := slices.IndexFunc(ns, func(n Node) bool { return n.Text == text && n.Visible() })
+	if i < 0 {
+		return Node{}, false
+	}
+	return ns[i], true
+}
+
+func has(ns []Node, text string) bool { _, ok := find(ns, text); return ok }
+
+func shownDate(ns []Node) (time.Time, bool) {
+	i := slices.IndexFunc(ns, func(n Node) bool { return n.Visible() && dateRe.MatchString(n.Text) })
+	if i < 0 {
+		return time.Time{}, false
+	}
+	t, err := time.Parse("January 2, 2006", ns[i].Text)
+	return t, err == nil
+}
+
+// parseDay reads the "Calorie records" page. Each food is name, amount, kcal;
+// each meal header is name, "Recommended: ...", kcal.
+func parseDay(ns []Node) (Day, error) {
+	var d Day
+	if !has(ns, "Calorie records") {
+		return d, errors.New("not on the Calorie records page")
+	}
+	t, ok := shownDate(ns)
+	if !ok {
+		return d, errors.New("no date on the page")
+	}
+	d.Date = t.Format(time.DateOnly)
+	d.Total = -1
+	meal, sum, inLog := "", 0, false
+	for i, n := range ns {
+		switch {
+		case n.Text == "Total consumed" && i+1 < len(ns) && numberRe.MatchString(ns[i+1].Text):
+			d.Total = atoi(ns[i+1].Text)
+		case n.Text == "Diet log":
+			inLog = true
+		case n.Text == "Select date":
+			inLog = false
+		}
+		m := kcalRe.FindStringSubmatch(n.Text)
+		if !inLog || m == nil || i < 2 {
+			continue
+		}
+		if strings.HasPrefix(ns[i-1].Text, "Recommended") {
+			meal = ns[i-2].Text
+			continue
+		}
+		if meal == "" {
+			return d, fmt.Errorf("food %q is outside any meal", ns[i-2].Text)
+		}
+		d.Items = append(d.Items, Item{Meal: meal, Name: ns[i-2].Text, Amount: ns[i-1].Text, Kcal: atoi(m[1])})
+		sum += atoi(m[1])
+	}
+	if d.Total < 0 {
+		return d, errors.New("no total on the page")
+	}
+	// While loading, the page shows the total and the list of different moments.
+	if diff := d.Total - sum; diff < -len(d.Items) || diff > len(d.Items) {
+		return d, fmt.Errorf("total %d does not match the listed %d kcal", d.Total, sum)
+	}
+	return d, nil
+}
+
+// foodTags are badges shown between a search result's name and its kcal.
+var foodTags = []string{"Frequently recorded", "Saved", "Custom"}
+
+func parseFoods(ns []Node) []Food {
+	bottom := math.MaxInt
+	if done, ok := find(ns, "Done"); ok {
+		bottom = done.Top - 40 // the keyboard and the Done bar cover rows below
+	}
+	var out []Food
+	for i, n := range ns {
+		if m := per100Re.FindStringSubmatch(n.Text); m != nil && i > 0 {
+			name := ns[i-1]
+			if i > 1 && slices.Contains(foodTags, name.Text) {
+				name = ns[i-2]
+			}
+			out = append(out, Food{Name: name.Text, Per100: atoi(m[1]), Unit: m[2],
+				x: name.X(), y: name.Y(), visible: name.Visible() && n.Visible() && n.Bottom < bottom})
+		}
+	}
+	return out
+}
+
+func (p *Phone) waitFor(ctx context.Context, what string, limit time.Duration, ok func([]Node) bool) ([]Node, error) {
+	deadline := time.Now().Add(limit)
+	for {
+		ns, err := p.Dump(ctx)
+		if err == nil && ok(ns) {
+			return ns, nil
+		}
+		if ctx.Err() != nil || time.Now().After(deadline) {
+			return ns, fmt.Errorf("unexpected screen: waited for %s (last error: %v)", what, err)
+		}
+		sleep(ctx, 400*time.Millisecond)
+	}
+}
+
+func (p *Phone) waitText(ctx context.Context, text string) ([]Node, error) {
+	return p.waitFor(ctx, strconv.Quote(text), 15*time.Second, func(ns []Node) bool { return has(ns, text) })
+}
+
+func (p *Phone) tapText(ctx context.Context, ns []Node, text string) error {
+	n, ok := find(ns, text)
+	if !ok {
+		return fmt.Errorf("unexpected screen: %q is not visible", text)
+	}
+	return p.Tap(ctx, n.X(), n.Y())
+}
+
+// settledDay reads until two reads in a row agree, because the page first
+// shows an empty or stale day while it loads.
+func (p *Phone) settledDay(ctx context.Context, date string) (Day, []Node, error) {
+	var last string
+	var err error
+	deadline := time.Now().Add(20 * time.Second)
+	for ctx.Err() == nil && time.Now().Before(deadline) {
+		var ns []Node
+		var d Day
+		if ns, err = p.Dump(ctx); err == nil {
+			d, err = parseDay(ns)
+		}
+		if err == nil && date != "" && d.Date != date {
+			err = fmt.Errorf("page shows %s, not %s", d.Date, date)
+		}
+		if err != nil {
+			last = ""
+		} else if s := fmt.Sprint(d); s == last {
+			return d, ns, nil
+		} else {
+			last = s
+		}
+		sleep(ctx, 700*time.Millisecond)
+	}
+	if ctx.Err() != nil {
+		return Day{}, nil, errors.New("ran out of time, the phone was slow; call again, it continues from the open page")
+	}
+	if err == nil {
+		err = errors.New("the page keeps changing")
+	}
+	return Day{}, nil, fmt.Errorf("could not read the day: %w", err)
+}
+
+// openDay brings up the Calorie records page of date (YYYY-MM-DD).
+func (p *Phone) openDay(ctx context.Context, date string) (Day, []Node, error) {
+	want, err := time.Parse(time.DateOnly, date)
+	if err != nil {
+		return Day{}, nil, errors.New("date must be YYYY-MM-DD")
+	}
+	if err := p.Unlock(ctx); err != nil {
+		return Day{}, nil, err
+	}
+	if err := p.openRecords(ctx); err != nil {
+		return Day{}, nil, err
+	}
+	hasDate := func(ns []Node) bool { _, ok := shownDate(ns); return ok }
+	ns, err := p.waitFor(ctx, "the date", 15*time.Second, hasDate)
+	if err != nil {
+		return Day{}, nil, err
+	}
+	shown, _ := shownDate(ns)
+	days := int(math.Round(want.Sub(shown).Hours() / 24))
+	if days > 31 || days < -31 {
+		return Day{}, nil, errors.New("date is more than 31 days from the shown day")
+	}
+	for days != 0 {
+		label, step := "Next day", 1
+		if days < 0 {
+			label, step = "Previous day", -1
+		}
+		if err := p.tapText(ctx, ns, label); err != nil {
+			return Day{}, nil, err
+		}
+		shown = shown.AddDate(0, 0, step)
+		days -= step
+		ns, err = p.waitFor(ctx, shown.Format(time.DateOnly), 15*time.Second, func(ns []Node) bool {
+			t, ok := shownDate(ns)
+			return ok && t.Equal(shown)
+		})
+		if err != nil {
+			return Day{}, nil, err
+		}
+	}
+	return p.settledDay(ctx, date)
+}
+
+func (p *Phone) openRecords(ctx context.Context) error {
+	ns, err := p.Dump(ctx)
+	if err == nil && has(ns, "Quick add") { // left on the add page by an earlier call
+		p.leave(ctx)
+		ns, err = p.Dump(ctx)
+	}
+	if err == nil && has(ns, "Calorie records") {
+		return nil
+	}
+	if err := p.OpenApp(ctx, huaweiHealth); err != nil {
+		return err
+	}
+	isHome := func(ns []Node) bool {
+		return slices.ContainsFunc(ns, func(n Node) bool { return n.Text == "Exercise" && n.ID == "content" })
+	}
+	for try := 0; ; try++ {
+		sleep(ctx, 1500*time.Millisecond)
+		if ns, err = p.Dump(ctx); err == nil {
+			if has(ns, "Calorie records") {
+				return nil
+			}
+			if isHome(ns) {
+				break
+			}
+		}
+		if try == 8 || ctx.Err() != nil {
+			return errors.New("could not reach the Huawei Health home screen")
+		}
+		if try > 1 { // the first tries give a cold start time to finish
+			if err := p.Key(ctx, "back"); err != nil {
+				return err
+			}
+		}
+	}
+	for _, n := range ns {
+		if n.ID == "content" && n.Text == "Today" {
+			if err := p.Tap(ctx, n.X(), n.Y()); err != nil {
+				return err
+			}
+			break
+		}
+	}
+	for try := 0; ; try++ {
+		sleep(ctx, time.Second)
+		if ns, err = p.Dump(ctx); err != nil {
+			return err
+		}
+		i := slices.IndexFunc(ns, func(n Node) bool {
+			return n.ID == "function_set_items_title" && n.Text == "Weight" && n.Top > 220 && n.Bottom < 1350
+		})
+		if i >= 0 {
+			if err := p.Tap(ctx, ns[i].X(), ns[i].Y()); err != nil {
+				return err
+			}
+			break
+		}
+		if try == 6 {
+			return errors.New("no Weight card on the Today page")
+		}
+		if err := p.Swipe(ctx, 360, 1200, 360, 700, 400); err != nil {
+			return err
+		}
+	}
+	ns, err = p.waitFor(ctx, "the Weight page", 15*time.Second, func(ns []Node) bool { return has(ns, "Diet log") && has(ns, "Weight") })
+	if err != nil {
+		return err
+	}
+	if err := p.tapText(ctx, ns, "Diet log"); err != nil {
+		return err
+	}
+	_, err = p.waitText(ctx, "Calorie records")
+	return err
+}
+
+// leave goes back to the Calorie records page without saving a pending food.
+func (p *Phone) leave(ctx context.Context) {
+	for range 5 {
+		ns, err := p.Dump(ctx)
+		if err != nil || has(ns, "Calorie records") {
+			return
+		}
+		_ = p.Key(ctx, "back")
+		sleep(ctx, time.Second)
+	}
+}
+
+// openAdd opens the add page ("Diet log" with a search box) for one meal.
+func (p *Phone) openAdd(ctx context.Context, ns []Node, meal string) ([]Node, error) {
+	label := meal
+	if strings.HasPrefix(meal, "Extra ") {
+		label = "Extra meal"
+	}
+	if err := p.tapText(ctx, ns, label); err != nil {
+		return nil, err
+	}
+	if label == "Extra meal" {
+		var option Node
+		_, err := p.waitFor(ctx, "the extra meal menu", 10*time.Second, func(ns []Node) (ok bool) {
+			option, ok = menuOption(ns, meal)
+			return ok
+		})
+		if err != nil {
+			return nil, err
+		}
+		if err := p.Tap(ctx, option.X(), option.Y()); err != nil {
+			return nil, err
+		}
+	}
+	isAdd := func(ns []Node) bool {
+		return has(ns, "Quick add") && has(ns, "Enter food name") && has(ns, meal)
+	}
+	ns, err := p.waitFor(ctx, "the page of "+meal, 15*time.Second, func(ns []Node) bool { return isAdd(ns) || has(ns, "Add more") })
+	if err != nil || isAdd(ns) {
+		return ns, err
+	}
+	// A meal that already has foods opens its summary first.
+	if err := p.tapText(ctx, ns, "Add more"); err != nil {
+		return nil, err
+	}
+	return p.waitFor(ctx, "the add page of "+meal, 15*time.Second, isAdd)
+}
+
+// menuOption finds meal in the extra meal menu, which ends with Cancel. The day
+// list behind the menu can hold the same text.
+func menuOption(ns []Node, meal string) (Node, bool) {
+	cancel, ok := find(ns, "Cancel")
+	if !ok {
+		return Node{}, false
+	}
+	i := slices.IndexFunc(ns, func(n Node) bool {
+		return n.Text == meal && n.Visible() && n.Y() < cancel.Y() && cancel.Y()-n.Y() < 300
+	})
+	if i < 0 {
+		return Node{}, false
+	}
+	return ns[i], true
+}
+
+// search types query on the add page and returns the results with their nodes.
+func (p *Phone) search(ctx context.Context, ns []Node, query string) ([]Food, error) {
+	if err := p.tapText(ctx, ns, "Enter food name"); err != nil {
+		return nil, err
+	}
+	sleep(ctx, 1500*time.Millisecond)
+	if err := p.TypeText(ctx, query); err != nil {
+		return nil, err
+	}
+	ns, err := p.waitFor(ctx, "search results", 12*time.Second, func(ns []Node) bool {
+		return slices.ContainsFunc(ns, func(n Node) bool { return n.Text == query }) && len(parseFoods(ns)) > 0
+	})
+	if err != nil {
+		return nil, fmt.Errorf("no results for %q: %w", query, err)
+	}
+	return parseFoods(ns), nil
+}
+
+// SearchFood lists Huawei's foods for query. Nothing is saved.
+func (p *Phone) SearchFood(ctx context.Context, query string) ([]Food, error) {
+	_, ns, err := p.openDay(ctx, time.Now().Format(time.DateOnly))
+	if err != nil {
+		return nil, err
+	}
+	defer p.leave(ctx)
+	if ns, err = p.openAdd(ctx, ns, "Breakfast"); err != nil {
+		return nil, err
+	}
+	return p.search(ctx, ns, query)
+}
+
+type LogResult struct {
+	Saved   bool   `json:"saved"`
+	Message string `json:"message"`
+	Item    Item   `json:"item"`
+	Day     Day    `json:"day"`
+}
+
+func amountText(grams int, unit string) string { return fmt.Sprintf("%d %s", grams, unit) }
+
+// LogMeal saves one food. Huawei keeps one entry per food and meal: saving the
+// same food again overwrites its amount, so that needs replace.
+func (p *Phone) LogMeal(ctx context.Context, food string, grams int, meal, date string, replace bool) (LogResult, error) {
+	var res LogResult
+	before, ns, err := p.openDay(ctx, date)
+	if err != nil {
+		return res, err
+	}
+	sameFood := func(it Item) bool { return it.Meal == meal && it.Name == food }
+	if i := slices.IndexFunc(before.Items, sameFood); i >= 0 {
+		old := before.Items[i]
+		if old.Amount == amountText(grams, "g") || old.Amount == amountText(grams, "ml") {
+			return LogResult{Message: "already logged with this amount, nothing was changed. If the user ate it again, log the total amount with replace_amount", Item: old, Day: before}, nil
+		}
+		if !replace {
+			return res, fmt.Errorf("%s is already in this meal with %s, and saving it again would overwrite that; to change it, send the new total amount with replace_amount", food, old.Amount)
+		}
+	}
+	item, err := p.addFood(ctx, ns, food, grams, meal)
+	if err != nil {
+		p.leave(ctx)
+		return res, fmt.Errorf("%w (it may or may not be saved: check list_meals before trying again)", err)
+	}
+	after, _, err := p.settledDay(ctx, date)
+	if err != nil {
+		return res, fmt.Errorf("saved, but the check failed, look at list_meals before trying again: %w", err)
+	}
+	others := func(d Day) []Item { return slices.DeleteFunc(slices.Clone(d.Items), sameFood) }
+	if countItem(after, item) != 1 || !sameItems(others(before), others(after)) {
+		return res, fmt.Errorf("the day does not look as expected after saving %s %s; look at list_meals before trying again", item.Name, item.Amount)
+	}
+	return LogResult{Saved: true, Message: "saved and verified on screen", Item: item, Day: after}, nil
+}
+
+func sameItems(a, b []Item) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for _, it := range a {
+		if countItem(Day{Items: a}, it) != countItem(Day{Items: b}, it) {
+			return false
+		}
+	}
+	return true
+}
+
+func countItem(d Day, it Item) int {
+	n := 0
+	for _, x := range d.Items {
+		if x == it {
+			n++
+		}
+	}
+	return n
+}
+
+func (p *Phone) addFood(ctx context.Context, ns []Node, food string, grams int, meal string) (Item, error) {
+	ns, err := p.openAdd(ctx, ns, meal)
+	if err != nil {
+		return Item{}, err
+	}
+	foods, err := p.search(ctx, ns, food)
+	if err != nil {
+		return Item{}, err
+	}
+	i := slices.IndexFunc(foods, func(f Food) bool { return f.Name == food && f.visible })
+	if i < 0 {
+		return Item{}, fmt.Errorf("%q is not among the visible results; use an exact name from search_food", food)
+	}
+	if err := p.Tap(ctx, foods[i].x, foods[i].y); err != nil {
+		return Item{}, err
+	}
+	kcal, err := p.enterAmount(ctx, food, grams)
+	if err != nil {
+		return Item{}, err
+	}
+	// The sheet closes and Done becomes active with the food in the basket.
+	ns, err = p.waitFor(ctx, "the food in the basket", 10*time.Second, func(ns []Node) bool { return has(ns, "Done") && !hasServing(ns) })
+	if err != nil {
+		return Item{}, err
+	}
+	if err := p.tapText(ctx, ns, "Done"); err != nil {
+		return Item{}, err
+	}
+	// After a search, Done saves but returns to the add page, not to the day.
+	sleep(ctx, 2500*time.Millisecond)
+	p.leave(ctx)
+	if _, err := p.waitText(ctx, "Calorie records"); err != nil {
+		return Item{}, err
+	}
+	return Item{Meal: meal, Name: food, Amount: amountText(grams, foods[i].Unit), Kcal: kcal}, nil
+}
+
+func hasServing(ns []Node) bool {
+	return slices.ContainsFunc(ns, func(n Node) bool { return n.Visible() && servingRe.MatchString(n.Text) })
+}
+
+// enterAmount fills the serving sheet and confirms it only if the sheet shows
+// exactly the wanted amount.
+func (p *Phone) enterAmount(ctx context.Context, food string, grams int) (int, error) {
+	ns, err := p.waitFor(ctx, "the serving sheet", 10*time.Second, func(ns []Node) bool { return hasServing(ns) && has(ns, "OK") })
+	if err != nil {
+		return 0, err
+	}
+	serving := ns[slices.IndexFunc(ns, func(n Node) bool { return n.Visible() && servingRe.MatchString(n.Text) })]
+	ok, _ := find(ns, "OK")
+	key := func(digit string) (Node, bool) {
+		i := slices.IndexFunc(ns, func(n Node) bool {
+			return n.Text == digit && n.Visible() && n.Top > serving.Bottom+150 && n.Right < ok.Left
+		})
+		if i < 0 {
+			return Node{}, false
+		}
+		return ns[i], true
+	}
+	three, found := key("3")
+	if !found {
+		return 0, errors.New("unexpected screen: no keypad")
+	}
+	var cmd strings.Builder
+	for range 6 { // the backspace key has no label: it sits above OK, beside 3
+		fmt.Fprintf(&cmd, "input tap %d %d; ", ok.X(), three.Y())
+	}
+	for _, r := range strconv.Itoa(grams) {
+		k, found := key(string(r))
+		if !found {
+			return 0, fmt.Errorf("unexpected screen: no key %c", r)
+		}
+		fmt.Fprintf(&cmd, "input tap %d %d; ", k.X(), k.Y())
+	}
+	if _, err := p.sh(ctx, cmd.String()); err != nil {
+		return 0, err
+	}
+	ns, err = p.waitFor(ctx, fmt.Sprintf("serving size %d", grams), 8*time.Second, func(ns []Node) bool {
+		return has(ns, food) && slices.ContainsFunc(ns, func(n Node) bool {
+			m := servingRe.FindStringSubmatch(n.Text)
+			if m == nil {
+				return false
+			}
+			v, err := strconv.ParseFloat(strings.ReplaceAll(m[1], ",", ""), 64)
+			return err == nil && v == float64(grams)
+		})
+	})
+	if err != nil {
+		return 0, err
+	}
+	i := slices.IndexFunc(ns, func(n Node) bool { return n.Text == "Calories" && n.Visible() })
+	if i < 0 || i+1 >= len(ns) || !kcalRe.MatchString(ns[i+1].Text) {
+		return 0, errors.New("unexpected screen: no calories on the serving sheet")
+	}
+	kcal := atoi(kcalRe.FindStringSubmatch(ns[i+1].Text)[1])
+	return kcal, p.tapText(ctx, ns, "OK")
+}
+
+// DeleteMeal removes one meal of a day, but only if it still holds exactly
+// the foods the caller listed.
+func (p *Phone) DeleteMeal(ctx context.Context, date, meal string, expect []Item) (Day, error) {
+	d, ns, err := p.openDay(ctx, date)
+	if err != nil {
+		return d, err
+	}
+	items := mealItems(d, meal)
+	if len(items) == 0 {
+		return d, fmt.Errorf("%s of %s is already empty", meal, date)
+	}
+	if !slices.Equal(items, expect) {
+		return d, fmt.Errorf("%s of %s changed since it was listed, nothing was deleted", meal, date)
+	}
+	if err := p.emptyMeal(ctx, ns, meal, items); err != nil {
+		p.leave(ctx)
+		return d, fmt.Errorf("%w; check list_meals to see what is left", err)
+	}
+	after, _, err := p.settledDay(ctx, date)
+	if err != nil {
+		return d, err
+	}
+	if left := mealItems(after, meal); len(left) > 0 || len(after.Items) != len(d.Items)-len(items) {
+		return after, fmt.Errorf("the page still shows %d foods in %s", len(left), meal)
+	}
+	return after, nil
+}
+
+func mealItems(d Day, meal string) []Item {
+	var out []Item
+	for _, it := range d.Items {
+		if it.Meal == meal {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func (p *Phone) emptyMeal(ctx context.Context, ns []Node, meal string, items []Item) error {
+	ns, err := p.openAdd(ctx, ns, meal)
+	if err != nil {
+		return err
+	}
+	done, ok := find(ns, "Done")
+	if !ok {
+		return errors.New("unexpected screen: no Done bar")
+	}
+	if err := p.Tap(ctx, done.Left/2, done.Y()); err != nil { // the basket, left of Done
+		return err
+	}
+	for left := len(items); left > 0; left-- {
+		var row Node
+		ns, err = p.waitFor(ctx, fmt.Sprintf("%d foods in the basket", left), 10*time.Second, func(ns []Node) bool {
+			rows := basketRows(ns)
+			if len(rows) != left {
+				return false
+			}
+			row = rows[0]
+			return true
+		})
+		if err != nil {
+			return err
+		}
+		x, ok := find(ns, "Cancel")
+		if !ok {
+			return errors.New("unexpected screen: no basket")
+		}
+		if err := p.Tap(ctx, x.X()+14, row.Top-2); err != nil { // the trash icon at the row's end
+			return err
+		}
+	}
+	if ns, err = p.waitFor(ctx, "an empty basket", 10*time.Second, func(ns []Node) bool { return len(basketRows(ns)) == 0 && has(ns, "Recorded") }); err != nil {
+		return err
+	}
+	if err := p.tapText(ctx, ns, "Cancel"); err != nil {
+		return err
+	}
+	sleep(ctx, time.Second)
+	if err := p.Key(ctx, "back"); err != nil {
+		return err
+	}
+	_, err = p.waitText(ctx, "Calorie records")
+	return err
+}
+
+var basketRe = regexp.MustCompile(`^[\d,]+ kcal/.+`)
+
+// basketRows returns the "35 kcal/30 g" line of every food in the open basket.
+func basketRows(ns []Node) []Node {
+	i := slices.IndexFunc(ns, func(n Node) bool { return n.Text == "Recorded" && n.Visible() })
+	if i < 0 {
+		return nil
+	}
+	var out []Node
+	// The page behind has the same kind of rows, but comes earlier in the dump.
+	for _, n := range ns[i+1:] {
+		if n.Visible() && basketRe.MatchString(n.Text) {
+			out = append(out, n)
+		}
+	}
+	return out
+}

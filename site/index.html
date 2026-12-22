@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>android.thozoz.vip</title>
+<meta name="description" content="Eski bir Android telefonu yapay zekâya bağlayan MCP sunucusu.">
+<link rel="icon" href="/favicon.ico?v=1" sizes="48x48">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+:root{--paper:#111;--rule:#333;--ink:#f5f5f5;--ink-2:#a3a3a3;--mono:"JetBrains Mono","IBM Plex Mono","Courier New",Courier,monospace}
+*{box-sizing:border-box}
+html{scroll-padding-top:1rem}
+body{margin:0;background:var(--paper);color:var(--ink);font:1rem/1.65 var(--mono)}
+a{color:inherit;text-underline-offset:.25em}
+a:hover{background:var(--ink);color:#000}
+a:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+header{border-bottom:1px solid var(--rule);padding:1.25rem 2rem}
+.page{display:grid;grid-template-columns:16rem minmax(0,1fr)}
+nav{border-right:1px solid var(--rule);padding:2rem}
+nav ul{list-style:none;margin:0;padding:0;position:sticky;top:2rem}
+nav li{margin-bottom:.75rem}
+main{padding:2.5rem 2rem 4rem;max-width:52rem}
+h1{font-size:1.5rem;line-height:1.35;margin:0 0 1.25rem}
+h2{font-size:1.25rem;margin:0 0 1rem;text-decoration:underline;text-underline-offset:.35em}
+p{margin:0 0 1rem}
+section{border-top:1px solid var(--rule);margin-top:2.5rem;padding-top:2rem}
+pre{border:1px solid var(--rule);padding:1.25rem;margin:0 0 1rem;overflow-x:auto;font:inherit;font-size:.875rem}
+dl{margin:0;display:grid;grid-template-columns:10rem minmax(0,1fr);border-top:1px solid var(--rule)}
+dt,dd{margin:0;padding:.6rem 0;border-bottom:1px solid var(--rule)}
+dt{font-weight:700}
+dd,.dim{color:var(--ink-2)}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:1.5rem;margin-top:2rem}
+figure{margin:0 0 1.5rem}
+figure a{display:block}
+img{display:block;width:100%;height:auto;border:1px solid var(--rule)}
+figcaption{color:var(--ink-2);font-size:.875rem;margin-top:.5rem}
+ol{margin:0;padding-left:2rem}
+li{padding-left:.25rem}
+ol li{margin-bottom:.6rem}
+@media(max-width:46rem){
+ header{padding:1rem 1.25rem}
+ .page{display:block}
+ nav{border-right:0;border-bottom:1px solid var(--rule);padding:1rem 1.25rem}
+ nav ul{display:flex;flex-wrap:wrap;gap:.5rem 1.25rem}
+ nav li{margin:0}
+ main{padding:2rem 1.25rem 3rem}
+ dl{display:block}
+ dt{border:0;padding-bottom:0}
+ dd{padding-top:0}
+}
+</style>
+</head>
+<body>
+<header><strong>android.thozoz.vip</strong></header>
+<div class="page">
+<nav aria-label="Sayfa içeriği"><ul>
+<li><a href="#nasil">Nasıl çalışıyor</a></li>
+<li><a href="#araclar">Araçlar</a></li>
+<li><a href="#huawei">Huawei Sağlık</a></li>
+<li><a href="#claude">Claude'da görünüşü</a></li>
+<li><a href="#dongu">Bir görevin akışı</a></li>
+<li><a href="#guvenlik">Güvenlik</a></li>
+</ul></nav>
+<main>
+<h1>Ekranı bozuk eski bir telefonu yapay zekânın kullandığı bir cihaza çevirdim.</h1>
+<p>Telefon sürekli açık duruyor. Dokunmatiği bozuk, o yüzden tamamen kapalı. Ona dokunan tek şey, internetten gelen komutlar: ekranı oku, şuraya bas, bunu yaz, uygulamayı aç.</p>
+<p class="dim">API'si olmayan uygulamaları otomatikleştirmek için yapıldı. Uygulamanın bir ekranı varsa, kullanılabilir.</p>
+
+<section id="nasil">
+<h2>Nasıl çalışıyor</h2>
+<pre>yapay zekâ
+  |  HTTPS + anahtar
+tünel
+  |
+MCP sunucusu (Go)
+  |  adb, wifi üzerinden
+Android telefon</pre>
+<p>MCP, yapay zekâ modellerine araç vermenin ortak yolu. Sunucu telefonun yapabildiklerini araç olarak sunuyor, model hangisini ne zaman kullanacağına kendisi karar veriyor. Telefonda ayrı bir uygulama çalışmıyor.</p>
+</section>
+
+<section id="araclar">
+<h2>Araçlar</h2>
+<dl>
+<dt>screenshot</dt><dd>Ekranın görüntüsünü alır.</dd>
+<dt>ui_dump</dt><dd>Ekrandaki yazıları ve yerlerini okur. Görüntüden hafif ve daha kesin.</dd>
+<dt>tap, swipe</dt><dd>Bir noktaya basar veya kaydırır.</dd>
+<dt>type_text</dt><dd>Seçili alana yazar. Türkçe karakterler dahil.</dd>
+<dt>key</dt><dd>Ana ekran, geri, ses gibi tuşlara basar. Telefonu uyandırır.</dd>
+<dt>open_app</dt><dd>Bir uygulamayı açar.</dd>
+<dt>device_status</dt><dd>Pil, sıcaklık, ekran ve bağlantı durumunu verir.</dd>
+</dl>
+</section>
+
+<section id="huawei">
+<h2>İlk kullanım: Huawei Sağlık</h2>
+<p>Yediklerimi elle girmek yerine fotoğrafını atıyorum. Yapay zekâ yemeği tanıyıp kalorisini hesaplıyor ya da paketten okuyor, Huawei Sağlık'ın listesinden en yakınını bulup kaydediyor. Kayıt, aynı hesaptaki asıl telefonuma da geliyor.</p>
+<dl>
+<dt>search_food</dt><dd>Yemek listesinde arar, 100 gramdaki kaloriyi getirir.</dd>
+<dt>log_meal</dt><dd>Yemeği gramıyla öğüne ekler ve kaydı ekrandan doğrular.</dd>
+<dt>list_meals</dt><dd>Bir günün öğünlerini ve toplamını okur.</dd>
+<dt>move_meal</dt><dd>Yanlış güne girilen öğünü taşır. Önce kopyalar, eskisini onaydan sonra siler.</dd>
+<dt>delete_meal</dt><dd>Bir öğünü siler. Liste değişmişse durur.</dd>
+</dl>
+<div class="pair">
+<figure><a href="/huawei-arama.png?v=2"><img src="/huawei-arama.png?v=2" width="720" height="1090" loading="lazy" alt="Huawei Sağlık yemek araması: haşlanmış yumurta için sonuçlar ve 100 gramdaki kalorileri."></a><figcaption>Yemek arama</figcaption></figure>
+<figure><a href="/huawei-gunluk.png?v=2"><img src="/huawei-gunluk.png?v=2" width="720" height="1090" loading="lazy" alt="Huawei Sağlık günlük kalori sayfası, boş bir gün."></a><figcaption>Günlük kayıt</figcaption></figure>
+</div>
+<p class="dim">Kişisel bir proje. Huawei ile bir bağlantısı yok.</p>
+</section>
+
+<section id="claude">
+<h2>Claude'da görünüşü</h2>
+<p>Sunucu Claude'a özel bağlayıcı olarak ekleniyor. Hangi aracın onay isteyeceği oradan seçiliyor.</p>
+<figure><a href="/claude-baglanti.png"><img src="/claude-baglanti.png" width="1382" height="620" loading="lazy" alt="Claude ayarlarında Android MCP bağlayıcısı: bağlı, 13 aracı listeleniyor."></a><figcaption>Bağlayıcı ve araçları</figcaption></figure>
+<figure><a href="/claude-izinler.png"><img src="/claude-izinler.png" width="1206" height="1262" loading="lazy" alt="Claude izin ekranı: her aracın yanında Needs approval yazıyor."></a><figcaption>Araç izinleri</figcaption></figure>
+</section>
+
+<section id="dongu">
+<h2>Bir görevin akışı</h2>
+<ol>
+<li>Telefon uyuyorsa uyandırılır ve kilidi açılır.</li>
+<li>Ekran okunur. Basılacak yer sabit koordinatla değil, ekrandaki yazıyla bulunur.</li>
+<li>İşlem yapılır ve ekran yeniden okunur.</li>
+<li>Sonuç beklenen gibi değilse durulur ve ekran görüntüsüyle hata döner.</li>
+</ol>
+</section>
+
+<section id="guvenlik">
+<h2>Güvenlik</h2>
+<p>Bu kişisel bir sunucu, herkese açık değil. Anahtarı olmayan istekler reddedilir. Serbest komut çalıştıran bir araç bilerek eklenmedi, komutlar da sırayla ve süre sınırıyla çalışır.</p>
+</section>
+</main>
+</div>
+</body>
+</html>
