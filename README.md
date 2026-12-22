@@ -12,7 +12,7 @@ Project page: [android.thozoz.vip](https://android.thozoz.vip)
 Claude ── HTTPS + key ──> Cloudflare Tunnel ──> MCP server (Go) ── adb over Wi-Fi ──> Android phone
 ```
 
-The server reads the screen through Android's UI Automation and finds buttons by their text rather than by fixed coordinates. If a screen is not what it expects, it stops and returns the error with a screenshot.
+The server reads the screen through Android's UI Automation and finds buttons by their text rather than by fixed coordinates. If a screen is not what it expects, it stops and returns the error with a screenshot. If Huawei Health hangs or gets stuck before anything is entered, the server closes it and opens it again.
 
 ## Tools
 
@@ -65,7 +65,7 @@ Set `SITE_DIR` in `/etc/kalorihuawei/env` to also serve a folder as a public pag
 
 ### Updates
 
-Pushing a tag like `v0.2.0` builds a release on GitHub. Tell Claude to update the MCP server and it calls `update`: a root service downloads the newest release, checks its SHA-256, restarts the server, and goes back to the old binary if the new one does not answer. It replaces only the binary; after changes in `deploy/`, run `install.sh` again.
+Pushing a tag like `v0.2.0` builds a release on GitHub. Tell Claude to update the MCP server and it calls `update`: a root service downloads the newest release, checks its SHA-256, restarts the server, and goes back to the old binary if the new one does not answer. It replaces only the binary; after changes in `deploy/`, run `install.sh` again. In the first minute after a release GitHub can still serve the old one; `update` then changes nothing, so call it again.
 
 ### Phone scripts (optional, need root and Magisk)
 
@@ -78,7 +78,7 @@ Pushing a tag like `v0.2.0` builds a release on GitHub. Tell Claude to update th
 
 ## Limits
 
-- Usually 2 to 15 seconds per call, because it uses the app like a person would. The first call after a break can take longer.
+- Usually 2 to 15 seconds per call, because it uses the app like a person would. When Huawei Health is closed, hangs, or the phone has just booted, a call can take 30 to 90 seconds.
 - Only foods in Huawei's list, in g or ml. For anything else, pick the closest food and adjust the amount to match the calories.
 - An update to Huawei Health can break the flows.
 
